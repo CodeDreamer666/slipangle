@@ -21,7 +21,8 @@ export class ChaseCam {
   shake(a: number) { this.shakeAmp = Math.min(1.2, Math.max(this.shakeAmp, a)); }
   snap(target: TransformNode) { this.update(target, 0, 1, true); }
   update(target: TransformNode, speed: number, dt: number, snap = false) {
-    const m = target.getWorldMatrix();
+    // recompute: the cached matrix is from the last frame, which puts a rigid camera metres behind the car at speed
+    const m = target.computeWorldMatrix(true);
     const p = m.getTranslation();
     const q = target.rotationQuaternion ?? Quaternion.FromEulerVector(target.rotation);
     const fwd = Vector3.Forward().rotateByQuaternionToRef(q, new Vector3());
@@ -58,6 +59,8 @@ export class ChaseCam {
       wantPos = p.add(up.scale(1.18)).add(fwd.scale(-0.55));
       wantLook = wantPos.add(fwd.scale(10)).add(up.scale(-0.4));
     }
+    // in the cockpit the near plane clips the driver's own helmet, so only the car ahead and the road show
+    this.cam.minZ = this.mode === 'cockpit' && !this.orbit ? 0.16 : 0.1;
     if (snap || this.mode === 'tcam' || this.mode === 'cockpit') { this.pos.copyFrom(wantPos); this.look.copyFrom(wantLook); }
     else {
       const kp = 1 - Math.exp(-dt * 14), kl = 1 - Math.exp(-dt * 20);
