@@ -19,9 +19,13 @@
       <div class="row"><span class="lbl" id="bestLbl">BEST</span><span class="mono" id="bestTime">--:--.---</span></div>
     </div>
     <div class="hud-block" id="deltaBox"><div class="lbl">DELTA</div><div class="val mono" id="delta">+0.000</div></div>
+    <div class="hud-block hidden" id="posBox"><div class="lbl">POSITION</div><div class="val mono"><span id="posVal">P10</span><span class="of">/20</span></div>
+      <div class="row"><span class="lbl">AHEAD</span><span class="mono" id="gapVal">--</span></div></div>
     <div id="msg"></div>
   </div>
-  <svg id="minimap" viewBox="0 0 100 100"><path id="mmPath" d="" /><circle id="mmDot" r="2.6" cx="0" cy="0" /></svg>
+  <svg id="minimap" viewBox="0 0 100 100"><path id="mmPath" d="" /><g id="mmCars"></g><circle id="mmDot" r="2.6" cx="0" cy="0" /></svg>
+  <div id="tower" class="hidden"></div>
+  <div id="lights" class="hidden"><i></i><i></i><i></i><i></i><i></i></div>
   <div id="hud-bottom">
     <div id="aids"><span id="aidTC">TC</span><span id="aidABS">ABS</span><span id="aidST">STR</span></div>
     <div id="dash">
@@ -70,6 +74,13 @@
   <div class="hint">Keep driving for another lap, or press <span class="key">R</span> to restart</div>
 </div>
 
+<div id="raceResult" class="panel wide hidden">
+  <h2 id="raceResTitle">Race result</h2>
+  <div id="raceResNote" class="hint"></div>
+  <table id="raceTable"></table>
+  <div class="btnRow"><button class="btn primary" id="raceAgain">Race again</button><button class="btn" id="raceMenu">Menu</button></div>
+</div>
+
 <!-- Menu -->
 <div id="menu">
   <div id="brand">
@@ -78,6 +89,7 @@
   </div>
   <div id="menuBtns">
     <button class="btn primary big" id="ttBtn">Time Trial <span class="sub">One lap · beat your best</span></button>
+    <button class="btn big" id="raceBtn">Race <span class="sub">You vs 19 AI · 3 laps</span></button>
     <button class="btn big" id="ctBtn">Crash Test <span class="sub">Launch it at a wall</span></button>
     <div class="btnrow">
       <button class="btn ghost" id="setBtn">Settings</button>

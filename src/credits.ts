@@ -1,6 +1,6 @@
 // In-game credits (same content as CREDITS.md).
 export const CREDITS_HTML = `
-<p><b>Slipangle</b> is an original game. The game name, the Marrowdale Ring circuit, the teams and every team and brand you see on the cars, pit garages and billboards (for example Kestrel, Vanta Labs, Northwind, Halcyon Oil, Orbital) are made up.</p>
+<p><b>Slipangle</b> is an original game. The game name, the Marrowdale Ring circuit, the teams and every team and brand you see on the cars, pit garages and billboards (for example Kestrel, Vanta Labs, Northwind, Halcyon Oil, Orbital) are made up. So are the 19 race-mode drivers and their teams; any likeness to real people or teams is chance.</p>
 <h3>Third-party assets</h3>
 <p>Sky lighting: <b>“Spruit Sunrise” HDRI</b> by <b>Greg Zaal</b>, <a href="https://polyhaven.com/a/spruit_sunrise" target="_blank" rel="noopener">Poly Haven</a>, licence <b>CC0</b> (public domain).</p>
 <h3>Made for this game</h3>

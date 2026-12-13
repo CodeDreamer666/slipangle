@@ -1,6 +1,6 @@
 // Procedurally sculpted modern open-wheel race car (original design, original livery).
 import {
-  Scene, Mesh, TransformNode, Vector3, PBRMaterial, Color3, Texture, DynamicTexture, MultiMaterial,
+  Scene, Mesh, TransformNode, Vector3, PBRMaterial, Color3, Texture, DynamicTexture, MultiMaterial, MeshBuilder,
 } from '@babylonjs/core';
 import { loft, lathe, wing, airfoil, plate, ellTube, Section, build } from './geom';
 
@@ -26,16 +26,25 @@ export interface CarVisual {
 
 const Z0 = -3.0, Z1 = 3.2; // livery v range
 
-function liveryTexture(scene: Scene, pod: boolean): DynamicTexture {
-  const S = 1024;
+/** Paint scheme for one car. All teams and sponsors are made up. */
+export interface Livery { primary: string; secondary: string; accent: string; name: string; sponsor: string; number: string; helmet: string; size: number; }
+export const KESTREL_LIVERY: Livery = { primary: '#0b1630', secondary: '#19d3e8', accent: '#ff6a1a', name: 'KESTREL', sponsor: 'VANTA LABS', number: '27', helmet: '#f2bf14', size: 1024 };
+
+const lum = (hex: string) => { const n = parseInt(hex.slice(1), 16); return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; };
+const shade = (hex: string, f: number) => { const n = parseInt(hex.slice(1), 16); const c = (v: number) => Math.max(0, Math.min(255, Math.round(v * f))); return `rgb(${c(n >> 16)},${c((n >> 8) & 255)},${c(n & 255)})`; };
+const lin = (hex: string) => { const n = parseInt(hex.slice(1), 16); const f = (v: number) => Math.pow(v / 255, 2.2); return new Color3(f(n >> 16), f((n >> 8) & 255), f(n & 255)); };
+
+function liveryTexture(scene: Scene, pod: boolean, lv: Livery): DynamicTexture {
+  const S = lv.size, k = S / 1024;
   const dt = new DynamicTexture(pod ? 'liveryPod' : 'livery', { width: S, height: S }, scene, true);
   const g = dt.getContext() as CanvasRenderingContext2D;
   // canvas x = u (around: 0 bottom, .25 right side, .5 top, .75 left side); canvas y = 1 - v (v = forward)
   const yz = (z: number) => S * (1 - (z - Z0) / (Z1 - Z0));
-  const navy = '#0b1630', cyan = '#19d3e8', white = '#f4f6f8', orange = '#ff6a1a';
+  const navy = lv.primary, cyan = lv.secondary, orange = lv.accent;
+  const white = lum(lv.primary) > 0.6 ? '#15171b' : '#f4f6f8';   // lettering that reads on the base colour
   g.fillStyle = navy; g.fillRect(0, 0, S, S);
   // subtle darker underside
-  g.fillStyle = '#070d1d'; g.fillRect(0, 0, S * 0.12, S); g.fillRect(S * 0.88, 0, S * 0.12, S);
+  g.fillStyle = shade(lv.primary, 0.6); g.fillRect(0, 0, S * 0.12, S); g.fillRect(S * 0.88, 0, S * 0.12, S);
   // cyan sweep: starts on nose top, widens and flows down the sides toward the rear
   for (const side of [1, -1]) {
     g.beginPath();
@@ -66,7 +75,7 @@ function liveryTexture(scene: Scene, pod: boolean): DynamicTexture {
       const x = S * (centre + side * (half + 0.008));
       if (i === 0) g.moveTo(x, yz(z)); else g.lineTo(x, yz(z));
     }
-    g.lineWidth = 5; g.strokeStyle = orange; g.stroke();
+    g.lineWidth = 5 * k; g.strokeStyle = orange; g.stroke();
   }
   // centre white pinstripe on top
   g.fillStyle = white; g.fillRect(S * 0.497, yz(3.1), S * 0.006, yz(-2.4) - yz(3.1));
@@ -76,7 +85,7 @@ function liveryTexture(scene: Scene, pod: boolean): DynamicTexture {
     g.translate(S * u, yz(z));
     g.rotate(rightSide ? Math.PI / 2 : -Math.PI / 2);
     if (!rightSide) g.scale(-1, 1); else g.scale(-1, 1);
-    g.font = `${font} ${size}px Arial, Helvetica, sans-serif`;
+    g.font = `${font} ${Math.round(size * k)}px Arial, Helvetica, sans-serif`;
     g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillStyle = color; g.fillText(txt, 0, 0);
     g.restore();
@@ -84,16 +93,16 @@ function liveryTexture(scene: Scene, pod: boolean): DynamicTexture {
   for (const right of [true, false]) {
     const u = right ? 0.255 : 0.745;
     if (pod) {
-      sideText('KESTREL', u, -0.45, 58, right, white);
+      sideText(lv.name, u, -0.45, 58, right, white);
     } else {
-      sideText('27', u - (right ? 0.03 : -0.03), -1.25, 64, right, white);
-      sideText('VANTA LABS', u + (right ? 0.03 : -0.03), 0.75, 26, right, cyan, 'bold');
+      sideText(lv.number, u - (right ? 0.03 : -0.03), -1.25, 64, right, white);
+      if (lv.sponsor) sideText(lv.sponsor, u + (right ? 0.03 : -0.03), 0.75, 26, right, cyan, 'bold');
     }
   }
   // number on the nose top
   g.save(); g.translate(S * 0.5, yz(2.35)); g.rotate(Math.PI); g.scale(-1, 1);
-  g.font = 'italic 900 56px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillStyle = white; g.fillText('27', 0, 0); g.restore();
+  g.font = `italic 900 ${Math.round(56 * k)}px Arial, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = white; g.fillText(lv.number, 0, 0); g.restore();
   dt.update(true);
   dt.anisotropicFilteringLevel = 8;
   return dt;
@@ -124,17 +133,17 @@ function tyreTexture(scene: Scene): DynamicTexture {
   return dt;
 }
 
-export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Texture }): CarVisual {
+export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Texture }, lv: Livery = KESTREL_LIVERY): CarVisual {
   // ---------- materials ----------
   const paint = new PBRMaterial('paint', scene);
-  paint.albedoTexture = liveryTexture(scene, false);
+  paint.albedoTexture = liveryTexture(scene, false, lv);
   paint.metallic = 0.15; paint.roughness = 0.38;
   paint.clearCoat.isEnabled = true; paint.clearCoat.intensity = 0.85; paint.clearCoat.roughness = 0.07;
   paint.environmentIntensity = 1.0;
 
-  const podPaint = paint.clone('podPaint'); podPaint.albedoTexture = liveryTexture(scene, true);
+  const podPaint = paint.clone('podPaint'); podPaint.albedoTexture = liveryTexture(scene, true, lv);
   const plain = new PBRMaterial('plainPaint', scene);
-  plain.albedoColor = new Color3(0.035, 0.07, 0.16); plain.metallic = 0.15; plain.roughness = 0.38;
+  plain.albedoColor = lv === KESTREL_LIVERY ? new Color3(0.035, 0.07, 0.16) : lin(lv.primary).scale(0.9); plain.metallic = 0.15; plain.roughness = 0.38;
   plain.clearCoat.isEnabled = true; plain.clearCoat.roughness = 0.05;
   const carbon = new PBRMaterial('carbon', scene);
   carbon.albedoTexture = tex.carbonAlb; carbon.bumpTexture = tex.carbonNrm;
@@ -159,7 +168,7 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   visor.albedoColor = new Color3(0.02, 0.02, 0.03); visor.metallic = 0.6; visor.roughness = 0.05;
 
   const helmet = new PBRMaterial('helmet', scene);
-  helmet.albedoColor = new Color3(0.95, 0.75, 0.08); helmet.metallic = 0.1; helmet.roughness = 0.3;
+  helmet.albedoColor = lv === KESTREL_LIVERY ? new Color3(0.95, 0.75, 0.08) : lin(lv.helmet); helmet.metallic = 0.1; helmet.roughness = 0.3;
   helmet.clearCoat.isEnabled = true;
 
   const chrome = new PBRMaterial('metal', scene);
@@ -406,6 +415,46 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   for (const w of wheels) { w.pivot.parent = root; for (const a of w.arms) a.parent = root; }
   const all: Mesh[] = [body, noseMesh, frontWing, rearWing, ...wheels.flatMap(w => [...w.meshes, ...w.arms])];
   return { root, body, nose: noseMesh, frontWing, rearWing, wheels, mats, allMeshes: all };
+}
+
+/** Cheaper versions for cars further from the camera: plain wheels, and no ducts or suspension arms. Instances of these
+ *  meshes follow the same levels. */
+export function addCarLods(scene: Scene, vis: CarVisual) {
+  const low = new Map<Mesh, Mesh>();
+  for (const w of vis.wheels) {
+    for (const m of w.meshes) {
+      if (m.name !== 'wheelMesh') { m.addLODLevel(45, null); continue; }
+      const W = w.front ? CAR.frontW : CAR.rearW;
+      let lo = low.get(m);
+      if (!lo) {
+        lo = MeshBuilder.CreateCylinder('wheelLo', { diameter: CAR.wheelR * 2, height: W, tessellation: 14 }, scene);
+        lo.rotation.z = Math.PI / 2; lo.bakeCurrentTransformIntoVertices();
+        lo.material = vis.mats.rubber; lo.parent = m.parent; lo.position.copyFrom(m.position); lo.rotation.copyFrom(m.rotation);
+        lo.isPickable = false; low.set(m, lo);
+      }
+      m.addLODLevel(70, lo);
+    }
+    for (const a of w.arms) a.addLODLevel(45, null);
+  }
+}
+
+/** A copy of a car built from instances of another car's meshes (same paint, almost no extra GPU work). */
+export function instanceCar(src: CarVisual, name: string): CarVisual {
+  const map = new Map<TransformNode, TransformNode>();
+  const root = new Mesh(name, src.root.getScene());
+  map.set(src.root, root);
+  const copy = (n: TransformNode): TransformNode => {
+    let c = map.get(n); if (c) return c;
+    const m = n as Mesh;
+    c = m.getTotalVertices && m.getTotalVertices() > 0 ? m.createInstance(name + '_' + n.name) : new TransformNode(name + '_' + n.name, n.getScene());
+    c.position.copyFrom(n.position); c.rotation.copyFrom(n.rotation); c.scaling.copyFrom(n.scaling);
+    if (n.rotationQuaternion) c.rotationQuaternion = n.rotationQuaternion.clone();
+    c.parent = n.parent ? copy(n.parent as TransformNode) : null;
+    map.set(n, c); return c;
+  };
+  const all = src.allMeshes.map(m => copy(m) as unknown as Mesh);
+  const wheels: WheelVis[] = src.wheels.map(w => ({ pivot: copy(w.pivot), spin: copy(w.spin), meshes: w.meshes.map(m => copy(m) as unknown as Mesh), arms: w.arms.map(m => copy(m) as unknown as Mesh), left: w.left, front: w.front }));
+  return { root, body: copy(src.body) as unknown as Mesh, nose: copy(src.nose) as unknown as Mesh, frontWing: copy(src.frontWing) as unknown as Mesh, rearWing: copy(src.rearWing) as unknown as Mesh, wheels, mats: src.mats, allMeshes: all };
 }
 
 export function triangleCount(meshes: Mesh[]): number {

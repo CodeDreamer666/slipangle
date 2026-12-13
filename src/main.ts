@@ -1,15 +1,17 @@
-// Slipangle — game entry: loading, modes (Time Trial / Crash Test), HUD, replay, settings and credits.
+// Slipangle — game entry: loading, modes (Time Trial / Race vs AI / Crash Test), HUD, replay, settings and credits.
 import { skyHdrUrl } from './skyUrl';
 import {
   Engine, Scene, Vector3, Quaternion, Texture, PBRMaterial, Color3, HavokPlugin, FreeCamera, Matrix, TransformNode,
-  Mesh, InstancedMesh, Scalar, Viewport, PhysicsEngine,
+  Mesh, InstancedMesh, Scalar, Viewport, PhysicsEngine, PhysicsMotionType,
 } from '@babylonjs/core';
 import HavokPhysics from '@babylonjs/havok';
 import havokWasmUrl from '@babylonjs/havok/lib/esm/HavokPhysics.wasm?url';
 import { loadSettings, saveSettings, detectQuality, Quality, Settings } from './settings';
 import { createEnv, Env } from './env';
 import { buildTrackData, buildTrackVisuals, Track, ROAD_HALF, KERB_W } from './track';
-import { buildCar, triangleCount, CarVisual } from './carModel';
+import { buildCar, triangleCount, CarVisual, addCarLods, instanceCar, Livery } from './carModel';
+import { Race, RacingLine, RaceCar } from './race';
+import { DRIVERS, TEAMS } from './teams';
 import { Vehicle, Inputs } from './vehicle';
 import { Input } from './input';
 import { ChaseCam } from './camera';
@@ -19,7 +21,7 @@ import { AutoDriver } from './driver';
 import { buildProps, Obstacle, Props } from './crash';
 import { CREDITS_HTML } from './credits';
 
-type Mode = 'menu' | 'tt' | 'crashSetup' | 'crashRun' | 'crashDone' | 'replay';
+type Mode = 'menu' | 'tt' | 'race' | 'crashSetup' | 'crashRun' | 'crashDone' | 'replay';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const show = (id: string, on = true) => $(id).classList.toggle('hidden', !on);
@@ -75,6 +77,7 @@ async function boot() {
   setProgress(0.6, 'Preparing car…');
   const car = buildCar(scene, { carbonAlb, carbonNrm });
   for (const m of car.allMeshes) { env.addCaster(m); m.receiveShadows = true; }
+  car.root.metadata = { carIdx: 0 };
   for (const m of T.shadowCasters) env.addCaster(m);
   const game = new Game(scene, env, T, car, { smokeTex, sparkTex, concreteN: tex.concreteN });
   (window as any).__tris = triangleCount(car.allMeshes);
@@ -113,6 +116,10 @@ class Game {
   camMode: 'cockpit' | 'chase' | 'tcam' | 'far' | 'tv' = settings.camera;
   fpsHist: number[] = []; fpsTick = 0; showFps = params.has('fps');
   private msgTimer = 0;
+  // race
+  race: Race | null = null; raceLine: RacingLine | null = null; raceLaps = 3;
+  aiCars: { vis: CarVisual; v: Vehicle }[] = [];
+  raceEndT = -1; towerT = 0; resultT = 0; lightsT = 0;
   private lastShake = 0;
 
   constructor(public scene: Scene, public env: Env, public T: Track, public car: CarVisual, public tex: { smokeTex: Texture; sparkTex: Texture; concreteN: Texture }) {
@@ -156,7 +163,7 @@ class Game {
     this.scene.onBeforePhysicsObservable.add(() => {
       const v = this.vehicle;
       const inp = this.inputs;
-      inp.noReverse = mode !== 'tt';
+      inp.noReverse = mode !== 'tt' && mode !== 'race';
       if (mode === 'menu' || mode === 'crashSetup') { inp.throttle = 0; inp.brake = 1; inp.steer = 0; }
       else if (mode === 'crashRun') {
         const pos = this.car.root.position;
@@ -177,10 +184,12 @@ class Game {
         const p = this.car.root.position; const f = Vector3.TransformNormal(Vector3.Forward(), this.car.root.computeWorldMatrix(true));
         this.hint = this.auto.drive(p, f, v.fwdSpeed, this.hint, inp);
       } else { inp.throttle = this.input.state.throttle; inp.brake = this.input.state.brake; inp.steer = this.input.state.steer; }
-      v.preStep(FIXED, inp);
+      if (mode === 'race' && this.race) this.race.preStep(FIXED, inp);
+      else v.preStep(FIXED, inp);
     });
     this.scene.onAfterPhysicsObservable.add(() => {
-      this.vehicle.postStep(FIXED);
+      if (mode === 'race' && this.race) { this.race.postStep(FIXED); this.raceStep(); }
+      else this.vehicle.postStep(FIXED);
       if (mode === 'tt') this.lapStep(FIXED);
       if (mode === 'crashRun') this.crashStep(FIXED);
     });
@@ -192,7 +201,7 @@ class Game {
       const vel = v.body.getLinearVelocity();
       const strength = e.dv;
       if (strength > 2.5) { this.fx.impact(e.point, strength, vel); this.sound.crash(strength); }
-      else this.fx.sparkAt(e.point, 10, vel.scale(-0.2));
+      else this.fx.sparkAt(e.point, 10, vel.scale(0.4));
       const now = performance.now();
       if (now - this.lastShake > 60) { this.cam.shake(Math.min(1.2, strength / 12)); this.lastShake = now; }
       if (mode === 'crashRun' && !this.impacted && strength > (this.obstacle === 'wall' ? 2.5 : 1.5) && !e.otherName.startsWith('ramp')) {
@@ -200,8 +209,8 @@ class Game {
         this.recEvent('impact', e.point, strength);
       }
     };
-    v.onScrape = (p, k) => { this.fx.sparkAt(p, Math.round(2 + k * 5), v.body.getLinearVelocity().scale(-0.25)); this.sound.scrape(k); };
-    v.onDetach = (_key, node) => { this.fx.sparkAt(node.getAbsolutePosition(), 25, v.body.getLinearVelocity().scale(0.2)); };
+    v.onScrape = (p, k) => { this.fx.floorSparks(p, v.body.getLinearVelocity(), k); this.sound.scrape(k); };
+    v.onDetach = (_key, node) => { this.fx.sparkAt(node.getAbsolutePosition(), 25, v.body.getLinearVelocity().scale(0.4)); };
   }
 
   // ---------------- per-frame
@@ -216,6 +225,7 @@ class Game {
     if (mode === 'replay') this.replayFrame(dt);
     else {
       v.syncVisuals();
+      if (mode === 'race') this.syncAi();
       if (mode === 'crashRun' || mode === 'crashDone') this.recordFrame();
     }
     // effects from tyres
@@ -233,13 +243,14 @@ class Game {
       const dist = Vector3.Distance(cam.position, ex);
       this.fx.hazeState.x = p.x / engine.getRenderWidth(); this.fx.hazeState.y = 1 - p.y / engine.getRenderHeight();
       this.fx.hazeState.r = Math.min(0.2, 0.55 / Math.max(1, dist));
-      this.fx.hazeState.s = (mode === 'tt' || mode === 'crashRun') && p.z < 1 ? 0.4 + this.inputs.throttle * 0.8 * Math.min(1, v.rpm / 10000) : 0;
+      this.fx.hazeState.s = (mode === 'tt' || mode === 'race' || mode === 'crashRun') && p.z < 1 ? 0.4 + this.inputs.throttle * 0.8 * Math.min(1, v.rpm / 10000) : 0;
     }
     // sound
     const squeal = v.wheels.reduce((m, w) => Math.max(m, w.contact && (w.surface === 'road' || w.surface === 'kerb') ? Math.max(0, Math.hypot(w.slipK / 0.1, Math.tan(w.slipA) / 0.095) - 1.1) : 0), 0);
-    this.sound.update(v.rpm, this.inputs.throttle, Math.min(1, squeal * 0.6) * Math.min(1, v.speed / 15), (mode === 'tt' || mode === 'crashRun' || mode === 'crashDone') && !paused);
+    this.sound.update(v.rpm, this.inputs.throttle, Math.min(1, squeal * 0.6) * Math.min(1, v.speed / 15), (mode === 'tt' || mode === 'race' || mode === 'crashRun' || mode === 'crashDone') && !paused);
     // HUD
-    if (mode === 'tt' || mode === 'crashRun' || mode === 'crashDone') this.updateHud(dt);
+    if (mode === 'tt' || mode === 'race' || mode === 'crashRun' || mode === 'crashDone') this.updateHud(dt);
+    if (mode === 'race') this.raceHud(dt);
     // fps tracking
     const f = engine.getFps(); if (isFinite(f)) { this.fpsHist.push(f); if (this.fpsHist.length > 600) this.fpsHist.shift(); }
     if (this.showFps && (this.fpsTick = (this.fpsTick + 1) % 15) === 0) $('fps').textContent = `${f.toFixed(0)} fps · ${quality.toUpperCase()}`;
@@ -275,7 +286,7 @@ class Game {
     const r = Math.max(0, Math.min(1, (v.rpm - 4000) / (12400 - 4000)));
     $('rpmFill').style.width = `${(r * 100).toFixed(1)}%`;
     $('rpmFill').classList.toggle('limit', v.rpm > 12000);
-    $('gval').textContent = (mode === 'tt' ? Math.hypot(v.gLat, v.gLong) : v.gNow).toFixed(1);
+    $('gval').textContent = (mode === 'tt' || mode === 'race' ? Math.hypot(v.gLat, v.gLong) : v.gNow).toFixed(1);
     $('aidTC').className = settings.tractionControl ? (v.tcActive ? 'active' : 'on') : '';
     $('aidABS').className = settings.brakingAssist ? (v.absActive ? 'active' : 'on') : '';
     $('aidST').className = settings.steeringHelp ? 'on' : '';
@@ -291,6 +302,8 @@ class Game {
         dEl.textContent = `${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(3)}`;
         dEl.className = 'val mono ' + (d < 0 ? 'ahead' : 'behind');
       } else { dEl.textContent = '±0.000'; dEl.className = 'val mono'; }
+    } else if (mode === 'race') {
+      // filled in by raceHud
     } else {
       $('lapTime').textContent = `${Math.round(v.speed * 3.6)} km/h`;
       $('lapLbl').textContent = 'SPEED'; $('bestLbl').textContent = 'TARGET'; $('bestTime').textContent = `${this.launchKmh} km/h`;
@@ -311,10 +324,11 @@ class Game {
   flash(text: string, t = 2.5) { $('msg').textContent = text; this.msgTimer = t; }
 
   // ---------------- modes
-  hideAll() { for (const id of ['menu', 'hud', 'crashPanel', 'crashResult', 'lapResult', 'settings', 'credits', 'pause', 'replayBadge']) show(id, false); }
+  hideAll() { for (const id of ['menu', 'hud', 'crashPanel', 'crashResult', 'lapResult', 'settings', 'credits', 'pause', 'replayBadge', 'raceResult', 'tower', 'lights', 'posBox']) show(id, false); $('mmCars').innerHTML = ''; }
 
   enterMenu() {
     mode = 'menu'; paused = false; timeScale = 1; this.autoOn = false;
+    this.parkAi();
     this.clearProps();
     this.hideAll(); show('menu');
     this.env.setDof(false);
@@ -330,7 +344,8 @@ class Game {
 
   startTimeTrial() {
     this.sound.start();
-    mode = 'tt'; paused = false; timeScale = 1;
+    mode = 'tt'; paused = false; timeScale = 1; this.autoOn = false;
+    this.parkAi();
     this.clearProps();
     this.hideAll(); show('hud'); $('keysHint').style.opacity = '1'; setTimeout(() => { $('keysHint').style.opacity = '0'; }, 6000);
     show('deltaBox');
@@ -392,6 +407,7 @@ class Game {
   enterCrashSetup() {
     this.sound.start();
     mode = 'crashSetup'; paused = false; timeScale = 1; this.autoOn = false;
+    this.parkAi();
     this.hideAll(); show('crashPanel');
     this.env.setDof(false);
     this.placeObstacle();
@@ -532,6 +548,10 @@ class Game {
   // ---------------- UI
   hookUI() {
     const startTT = () => { if (!ready) { pendingStart = () => this.startTimeTrial(); setProgress(Math.max(0.1, 0), undefined); $('loadTxt').textContent = 'Starting as soon as it is loaded…'; return; } this.startTimeTrial(); };
+    const startRace = () => { if (!ready) { pendingStart = () => this.startRace(); $('loadTxt').textContent = 'Starting as soon as it is loaded…'; return; } this.startRace(); };
+    $('raceBtn').onclick = startRace;
+    $('raceAgain').onclick = () => this.startRace();
+    $('raceMenu').onclick = () => this.enterMenu();
     const startCT = () => { if (!ready) { pendingStart = () => this.enterCrashSetup(); return; } this.enterCrashSetup(); };
     $('ttBtn').onclick = startTT; $('ctBtn').onclick = startCT;
     $('setBtn').onclick = () => this.openSettings();
@@ -555,8 +575,8 @@ class Game {
     $('pauseSet').onclick = () => this.openSettings();
     $('quitBtn').onclick = () => this.enterMenu();
     this.input.onPress = code => {
-      if (code === 'KeyR') this.restart();
-      else if (code === 'Escape') { if (mode === 'tt' || mode === 'crashRun' || mode === 'crashDone') this.togglePause(); else if (mode === 'crashSetup') this.enterMenu(); }
+      if (code === 'KeyR') { if (mode === 'race') this.resetPlayer(); else this.restart(); }
+      else if (code === 'Escape') { if (mode === 'tt' || mode === 'race' || mode === 'crashRun' || mode === 'crashDone') this.togglePause(); else if (mode === 'crashSetup') this.enterMenu(); }
       else if (code === 'KeyC') this.cycleCam();
       else if (code === 'KeyF') { this.showFps = !this.showFps; $('fps').textContent = ''; }
       else if (code === 'Enter' && (mode === 'crashSetup')) this.launch();
@@ -564,7 +584,7 @@ class Game {
     };
   }
   cycleCam() {
-    const order: ('cockpit' | 'chase' | 'far' | 'tcam' | 'tv')[] = mode === 'tt' ? ['cockpit', 'chase', 'far', 'tcam'] : ['tv', 'cockpit', 'chase', 'far', 'tcam'];
+    const order: ('cockpit' | 'chase' | 'far' | 'tcam' | 'tv')[] = mode === 'tt' || mode === 'race' ? ['cockpit', 'chase', 'far', 'tcam'] : ['tv', 'cockpit', 'chase', 'far', 'tcam'];
     const i = order.indexOf(this.camMode as any);
     this.camMode = order[(i + 1) % order.length];
     const names = { cockpit: 'COCKPIT VIEW', chase: 'CHASE VIEW', far: 'FAR CHASE', tcam: 'T-CAM', tv: 'TV CAMERA' };
@@ -576,12 +596,13 @@ class Game {
   }
   restart() {
     if (mode === 'tt') this.startTimeTrial();
+    else if (mode === 'race') this.startRace();
     else if (mode === 'crashRun' || mode === 'crashDone' || mode === 'replay') { if (mode === 'replay') this.endReplay(); this.launch(); }
   }
   togglePause() { if (paused) this.resume(); else { paused = true; show('pause'); } }
   resume() { paused = false; show('pause', false); show('settings', false); canvas.focus(); }
   openSettings() {
-    if (mode === 'tt' || mode === 'crashRun') paused = true;
+    if (mode === 'tt' || mode === 'race' || mode === 'crashRun') paused = true;
     show('pause', false); show('settings');
     const seg = $('qSeg');
     for (const b of Array.from(seg.querySelectorAll('button'))) {
@@ -606,6 +627,160 @@ class Game {
     snd.onchange = () => { this.sound.muted = !snd.checked; try { localStorage.setItem('slipangle.mute', this.sound.muted ? '1' : '0'); } catch { /* storage blocked */ } };
   }
   applyAids() { this.vehicle.aids.steering = settings.steeringHelp; this.vehicle.aids.abs = settings.brakingAssist; this.vehicle.aids.tc = settings.tractionControl; }
+
+  // ---------------- race: you against 19 AI drivers
+  /** Build the 19 AI cars the first time a race starts: one full car per team, the team-mate is an instance of it. */
+  buildAiCars() {
+    if (this.aiCars.length) return;
+    const tex = { carbonAlb: this.car.mats.carbon.albedoTexture as Texture, carbonNrm: this.car.mats.carbon.bumpTexture as Texture };
+    const team = new Map<number, CarVisual>();
+    DRIVERS.forEach((d, i) => {
+      if (i === 0) return; // the player
+      let vis = team.get(d.team);
+      if (!vis) {
+        const t = TEAMS[d.team];
+        const lv: Livery = { primary: t.primary, secondary: t.secondary, accent: '#f4f6f8', name: t.name.toUpperCase(), sponsor: '', number: '', helmet: t.secondary, size: 512 };
+        vis = buildCar(this.scene, tex, lv);
+        addCarLods(this.scene, vis);
+        for (const m of vis.allMeshes) m.receiveShadows = quality !== 'low';
+        team.set(d.team, vis);
+      } else vis = instanceCar(vis, 'ai' + i);
+      if (quality !== 'low') for (const m of vis.allMeshes) this.env.addCaster(m);   // no AI shadows on Low
+      vis.root.metadata = { carIdx: i };
+      const v = new Vehicle(this.scene, vis, this.T, { steering: true, abs: true, tc: true });
+      v.damage = false;
+      this.hookAi(v);
+      this.aiCars.push({ vis, v });
+      this.park(v, i);
+    });
+  }
+  hookAi(v: Vehicle) {
+    // effects only for cars near the camera, so a busy pack does not cost frames
+    const near = (p: Vector3, r: number) => Vector3.DistanceSquared(p, this.scene.activeCamera!.globalPosition) < r * r;
+    v.onImpact = e => { if (near(e.point, 90)) { if (e.dv > 2.5) this.fx.impact(e.point, e.dv, v.body.getLinearVelocity()); else this.fx.sparkAt(e.point, 8, v.body.getLinearVelocity().scale(0.4)); } };
+    v.onScrape = (p, k) => { if (near(p, 60)) this.fx.floorSparks(p, v.body.getLinearVelocity(), k * 0.8); };
+  }
+  park(v: Vehicle, i: number) {
+    v.reset(new Vector3(6000 + i * 40, 2, 6000), 0);
+    v.body.setMotionType(PhysicsMotionType.STATIC);
+    v.vis.root.setEnabled(false);
+  }
+  parkAi() {
+    if (this.race) { this.race = null; this.aiCars.forEach((c, k) => this.park(c.v, k + 1)); }
+  }
+  startRace() {
+    this.sound.start();
+    if (!this.aiCars.length) { this.flash('Getting the grid ready…', 1); }
+    this.buildAiCars();
+    if (!this.raceLine) this.raceLine = new RacingLine(this.T);
+    mode = 'race'; paused = false; timeScale = 1; this.autoOn = false;
+    this.clearProps();
+    this.hideAll(); show('hud'); show('deltaBox', false); show('posBox'); show('tower'); show('lights');
+    $('keysHint').style.opacity = '1'; setTimeout(() => { $('keysHint').style.opacity = '0'; }, 6000);
+    const race = new Race(this.T, this.raceLaps, this.raceLine);
+    race.add(DRIVERS[0], this.vehicle, false, 0);
+    this.aiCars.forEach((c, k) => {
+      c.v.body.setMotionType(PhysicsMotionType.DYNAMIC);
+      c.vis.root.setEnabled(true);
+      race.add(DRIVERS[k + 1], c.v, true, k + 1 + Math.floor(Math.random() * 1000));
+    });
+    // a short "qualifying": faster drivers mostly start further up, you start tenth
+    const ai = race.cars.filter(c => c.ai).sort((a, b) => (b.driver.pace + Math.random() * 0.012) - (a.driver.pace + Math.random() * 0.012));
+    const order = ai.map(c => c.idx); order.splice(9, 0, 0);
+    race.start(order);
+    for (const c of race.cars) c.v.syncVisuals();
+    race.onContact = null;
+    this.race = race; this.raceEndT = -1; this.resultT = 0; this.towerT = 0;
+    this.hint = race.cars[0].hint;
+    this.fx.clearSkids();
+    this.cam.orbit = false; this.camMode = this.camMode === 'tv' ? settings.camera : this.camMode; this.cam.mode = this.camMode as any;
+    this.cam.snap(this.car.root);
+    this.input.reset();
+    // minimap dots for the other cars
+    const g = $('mmCars'); g.innerHTML = '';
+    for (const c of race.cars) {
+      if (!c.ai) continue;
+      const el = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      el.setAttribute('r', '1.9'); el.setAttribute('fill', TEAMS[c.driver.team].secondary); el.id = 'mmc' + c.idx;
+      g.appendChild(el);
+    }
+    canvas.focus();
+  }
+  syncAi() {
+    const cam = this.scene.activeCamera; if (!cam || !this.race) return;
+    for (const c of this.race.cars) if (c.ai && Vector3.DistanceSquared(c.v.vis.root.position, cam.globalPosition) < 150 * 150) c.v.syncVisuals();
+  }
+  /** R in a race: put your car back on the track (it costs a few seconds). */
+  resetPlayer() {
+    const r = this.race; if (!r || r.phase === 'grid' || r.phase === 'lights') return;
+    const me = r.player!; if (me.finished) { this.startRace(); return; }
+    if (r.respawn(me, true)) { this.flash('BACK ON TRACK', 1.5); this.cam.snap(this.car.root); }
+  }
+  raceStep() {
+    const r = this.race!; const me = r.player!;
+    this.hint = me.hint;
+    if (me.finished && this.raceEndT < 0) {
+      this.raceEndT = r.time; this.autoOn = true;
+      this.flash(`FINISHED · P${me.pos} OF 20`, 4);
+    }
+  }
+  raceHud(dt: number) {
+    const r = this.race; if (!r) return; const me = r.player!;
+    // start lights
+    const lights = $('lights').children;
+    if (r.phase === 'grid' || r.phase === 'lights') { for (let i = 0; i < 5; i++) lights[i].classList.toggle('on', i < r.lightsOn); show('lights'); this.lightsT = 0; }
+    else if (this.lightsT < 1) { this.lightsT += dt; for (let i = 0; i < 5; i++) lights[i].classList.remove('on'); if (this.lightsT < dt * 1.5) this.flash('GO!', 1.2); if (this.lightsT >= 1) show('lights', false); }
+    const lap = Math.min(r.laps, me.lapsDone + 1);
+    $('lapLbl').textContent = me.finished ? 'FINISHED' : `LAP ${lap}/${r.laps}`;
+    $('lapTime').textContent = fmt(me.finished ? me.finishT : r.time);
+    $('bestLbl').textContent = 'BEST'; $('bestTime').textContent = fmt(me.bestLap);
+    $('posVal').textContent = `P${me.pos}`;
+    const ahead = r.cars.find(c => c.pos === me.pos - 1);
+    $('gapVal').textContent = ahead ? `${ahead.driver.code} ${r.gap(ahead, me).toFixed(1)}s` : 'LEADING';
+    // minimap dots
+    for (const c of r.cars) {
+      if (!c.ai) continue; const p = c.v.vis.root.position; const el = document.getElementById('mmc' + c.idx); if (!el) continue;
+      el.setAttribute('cx', ((p.x - this.mm.x0) * this.mm.s + this.mm.ox).toFixed(1)); el.setAttribute('cy', ((-p.z - this.mm.z0) * this.mm.s + this.mm.oy).toFixed(1));
+    }
+    // timing tower: top three, then the cars around you
+    this.towerT -= dt;
+    if (this.towerT <= 0) {
+      this.towerT = 0.25;
+      const sorted = r.cars.slice().sort((a, b) => a.pos - b.pos);
+      const lead = sorted[0];
+      const show_ = new Set<number>([0, 1, 2]);
+      const mi = me.pos - 1; for (let k = mi - 2; k <= mi + 2; k++) if (k >= 0 && k < sorted.length) show_.add(k);
+      let html = '', last = -1;
+      for (const k of Array.from(show_).sort((a, b) => a - b)) {
+        const c = sorted[k];
+        if (last >= 0 && k > last + 1) html += '<div class="r sep"></div>';
+        const gap = k === 0 ? 'LEADER' : c.finished && lead.finished ? `+${(c.finishT - lead.finishT).toFixed(1)}` : `+${r.gap(lead, c).toFixed(1)}`;
+        html += `<div class="r${c === me ? ' me' : ''}"><span class="p">${k + 1}</span><span class="bar" style="background:${TEAMS[c.driver.team].secondary}"></span><span class="c">${c.driver.code}</span><span class="g">${gap}</span></div>`;
+        last = k;
+      }
+      $('tower').innerHTML = html;
+    }
+    // results, a few seconds after you finish; the table fills in as the others cross the line
+    if (this.raceEndT >= 0 && r.time - this.raceEndT > 3) {
+      if ($('raceResult').classList.contains('hidden')) { show('raceResult'); show('tower', false); this.resultT = 0; }
+      this.resultT -= dt;
+      if (this.resultT <= 0) { this.resultT = 0.5; this.fillResults(); }
+    }
+  }
+  fillResults() {
+    const r = this.race!; const me = r.player!;
+    const sorted = r.cars.slice().sort((a, b) => a.pos - b.pos);
+    const lead = sorted[0];
+    const fastest = sorted.reduce((m, c) => (c.bestLap < m.bestLap ? c : m), sorted[0]);
+    $('raceResTitle').textContent = me.pos === 1 ? 'You won!' : `You finished P${me.pos}`;
+    $('raceResNote').textContent = `${r.laps} laps of Marrowdale Ring · fastest lap ${fastest.driver.name} ${fmt(fastest.bestLap)}`;
+    let html = '';
+    for (const c of sorted) {
+      const time = c === lead ? fmt(c.finishT) : c.finished ? `+${(c.finishT - lead.finishT).toFixed(3)}` : 'running';
+      html += `<tr class="${c === me ? 'me' : ''}"><td class="n">${c.pos}</td><td><span class="bar" style="background:${TEAMS[c.driver.team].secondary}"></span>${c.driver.name}</td><td>${TEAMS[c.driver.team].name}</td><td class="n">${time}</td><td class="n">${fmt(c.bestLap)}</td></tr>`;
+    }
+    $('raceTable').innerHTML = html;
+  }
 
   // ---------------- test helpers (used by the automated screenshot script)
   stats() {

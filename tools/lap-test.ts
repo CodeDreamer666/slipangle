@@ -44,7 +44,7 @@ function lap(pace: number) {
   car.reset(new Vector3(s0.x, 0.03, s0.z), Math.atan2(s0.tx, s0.tz), 0);
   input.reset(); for (const c of [...down]) key(c, false);
   const inp: Inputs = { throttle: 0, brake: 0, steer: 0 }, want: Inputs = { throttle: 0, brake: 0, steer: 0 };
-  let hint = 0, dist = 0, lastD = 0, t = 0, maxLat = 0, offs = 0, spins = 0, spun = false, worstAt = 0;
+  let scr = 0, bursts = 0, wasScr = false, scrMinV = 999, minPlank = 9, hint = 0, dist = 0, lastD = 0, t = 0, maxLat = 0, offs = 0, spins = 0, spun = false, worstAt = 0;
   while (t < 200) {
     root.computeWorldMatrix(true);
     const M = root.getWorldMatrix();
@@ -56,6 +56,8 @@ function lap(pace: number) {
     input.update(FIXED, car.speed * 3.6);
     inp.throttle = input.state.throttle; inp.brake = input.state.brake; inp.steer = input.state.steer;
     car.preStep(FIXED, inp); pe._step(FIXED); car.postStep(FIXED); t += FIXED;
+    if (car.scrapeLevel > 0) { scr += FIXED; scrMinV = Math.min(scrMinV, car.speed * 3.6); if (!wasScr) bursts++; } wasScr = car.scrapeLevel > 0;
+    minPlank = Math.min(minPlank, Vector3.TransformCoordinates(new Vector3(0, 0.06, -0.3), M).y);
     const q = T.query(p.x, p.z, hint);
     let dd = q.d - lastD; if (dd < -T.length / 2) dd += T.length; if (dd > T.length / 2) dd -= T.length; dist += dd; lastD = q.d;
     if (Math.abs(q.lat) > maxLat) { maxLat = Math.abs(q.lat); worstAt = q.d; }
@@ -65,7 +67,7 @@ function lap(pace: number) {
     if (process.env.DBG && Math.abs(t % (Number(process.env.DT) || 2)) < FIXED) console.log(`  t=${t.toFixed(0)} d=${q.d.toFixed(0)} dist=${dist.toFixed(0)} v=${(car.speed * 3.6).toFixed(0)} lat=${q.lat.toFixed(1)} keys=${[...down].join("+")} wheel=${(car.steer * 57.3).toFixed(1)} yaw=${(car.body.getAngularVelocity().y * 57.3).toFixed(0)} sF=${(car.wheels[0].slipA * 57.3).toFixed(1)} sR=${(car.wheels[2].slipA * 57.3).toFixed(1)} abs=${car.absActive ? 1 : 0}`);
     if (dist >= T.length) break;
   }
-  console.log(`pace ${pace}: ${dist >= T.length ? 'lap ' + t.toFixed(1) + ' s' : 'no lap in 200 s (' + dist.toFixed(0) + ' m)'}, widest ${maxLat.toFixed(1)} m from centre at ${worstAt.toFixed(0)} m (road edge ${ROAD_HALF} m, kerb to ${ROAD_HALF + KERB_W} m), ${offs.toFixed(1)} s off track, spins ${spins}`);
+  console.log(`pace ${pace}: ${dist >= T.length ? 'lap ' + t.toFixed(1) + ' s' : 'no lap in 200 s (' + dist.toFixed(0) + ' m)'}, widest ${maxLat.toFixed(1)} m from centre at ${worstAt.toFixed(0)} m (road edge ${ROAD_HALF} m, kerb to ${ROAD_HALF + KERB_W} m), ${offs.toFixed(1)} s off track, spins ${spins}; floor sparks ${scr.toFixed(1)} s in ${bursts} bursts (slowest ${scrMinV < 999 ? scrMinV.toFixed(0) : '-'} km/h), lowest plank ${(minPlank * 100).toFixed(1)} cm`);
 }
 console.log(`aids ${aidsOn ? 'ON' : 'OFF'}${holdW ? ', W held while braking' : ''}`);
 for (const p of (process.env.PACE ? [Number(process.env.PACE)] : [0.8, 0.92, 1.0, 1.15])) lap(p);

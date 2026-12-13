@@ -63,6 +63,11 @@ export class Vehicle {
   onDetach: ((key: string, node: TransformNode) => void) | null = null;
   onScrape: ((p: Vector3, intensity: number) => void) | null = null;
   scrapeLevel = 0;
+  odo = 0;
+  /** parts can break off (off for AI cars in a race, so a nudge does not end their race) */
+  damage = true;
+  onCarHit: ((otherIdx: number, impulse: number) => void) | null = null;
+  private scrapeHold = 0;
   private velHist: Vector3[] = [];
   private shapes: { key: PartKey; shape: PhysicsShape; pos: Vector3; ext: Vector3 }[] = [];
   private ray = new PhysicsRaycastResult();
@@ -107,15 +112,15 @@ export class Vehicle {
       // kept clear of the ground (bottom 0.16 m up) in case a container child filter is not honoured
       const pos = new Vector3(x, CAR.wheelY + 0.09, z);
       const ext = new Vector3(W + 0.02, 0.5, 0.66);
-      // attached wheels collide with walls and props only; the ground is handled by the suspension rays
-      this.shapes.push({ key, shape: this.makeBox(pos, ext, key, MASK.WALL | MASK.PROPS | MASK.PARTS), pos, ext });
+      // attached wheels collide with walls, props and other cars only; the ground is handled by the suspension rays
+      this.shapes.push({ key, shape: this.makeBox(pos, ext, key, MASK.WALL | MASK.PROPS | MASK.PARTS | MASK.CAR), pos, ext });
     });
     this.rebuildShape();
     this.body.setCollisionCallbackEnabled(true);
     this.body.getCollisionObservable().add(e => this.onCollision(e));
   }
 
-  private makeBox(pos: Vector3, ext: Vector3, key: string, collide = MASK.WALL | MASK.PROPS | MASK.PARTS | MASK.GROUND): PhysicsShape {
+  private makeBox(pos: Vector3, ext: Vector3, key: string, collide = MASK.WALL | MASK.PROPS | MASK.PARTS | MASK.GROUND | MASK.CAR): PhysicsShape {
     const s = new PhysicsShapeBox(Vector3.Zero(), Quaternion.Identity(), ext, this.scene);
     s.material = { friction: key === 'floor' ? 0.32 : 0.45, restitution: 0.12 };
     s.filterMembershipMask = MASK.CAR; s.filterCollideMask = collide;
@@ -362,11 +367,21 @@ export class Vehicle {
       body.applyImpulse(F.scale(dt), cp);
       wh.angle += wh.omega * dt;
     }
-    // scraping detection (floor close to ground)
+    // Floor contact. The plank and its titanium skid blocks only touch the road when the car is squashed down by
+    // downforce at high speed and meets a bump or a crest, or bottoms out over a kerb at speed. A small, made-up
+    // road bump pattern (by distance travelled) gives the short bursts seen on real cars; slow kerb hops give none.
+    this.odo += sp * dt;
     const plankY = Vector3.TransformCoordinates(new Vector3(0, 0.06, -0.3), M).y;
-    const minComp = Math.max(...this.wheels.map(x => x.attached ? x.comp : 0.2));
-    this.scrapeLevel = (plankY < 0.03 && sp > 15) || (minComp > 0.08 && sp > 15) ? Math.min(1, sp / 60) : 0;
-    if (this.scrapeLevel > 0 && this.onScrape) this.onScrape(Vector3.TransformCoordinates(new Vector3((Math.random() - 0.5) * 1.2, 0.02, -0.3 + (Math.random() - 0.5) * 2.5), M), this.scrapeLevel);
+    const roughness = sp > 30 ? 0.014 * Math.max(0, Math.sin(this.odo * 0.31) * Math.sin(this.odo * 1.73 + 0.6)) * Math.min(1, (sp - 30) / 30) : 0;
+    const kerbHit = sp > 36 && this.wheels.some(x => x.attached && x.contact && x.surface === 'kerb' && x.comp > 0.09);
+    const gap = plankY - roughness;
+    const touching = sp > 25 && (gap < 0.016 || kerbHit || plankY < 0.0);
+    this.scrapeHold = touching ? 0.05 + Math.random() * 0.04 : Math.max(0, this.scrapeHold - dt); // a touch throws sparks for a few hundredths of a second
+    this.scrapeLevel = this.scrapeHold > 0 && sp > 25 ? Math.min(1, (sp - 20) / 55) : 0;
+    if (this.scrapeLevel > 0 && this.onScrape) {
+      const z = [0.95, -0.3, -1.35][(Math.random() * 3) | 0]; // front, middle and rear skid blocks
+      this.onScrape(Vector3.TransformCoordinates(new Vector3((Math.random() - 0.5) * 0.25, 0.03, z), M), this.scrapeLevel);
+    }
     this.airTime = anyContact ? 0 : this.airTime + dt;
   }
 
@@ -400,6 +415,8 @@ export class Vehicle {
     const imp = e.impulse || 0;
     if (!e.point || imp < 600) return;
     const other = e.collidedAgainst;
+    const otherCar = other?.transformNode?.metadata?.carIdx;
+    if (otherCar !== undefined && this.onCarHit) this.onCarHit(otherCar as number, imp);
     const isGround = other && other.transformNode && other.transformNode.name === 'groundCol';
     // local point on the car
     const inv = this.vis.root.computeWorldMatrix(true).clone().invert();
@@ -409,6 +426,7 @@ export class Vehicle {
       this.lastImpactT = this.time;
       this.onImpact({ speed: this.speed, g: this.gNow, point: e.point.clone(), ground: !!isGround, dv, otherName: other?.transformNode?.name ?? '' });
     }
+    if (!this.damage) return;
     // damage thresholds (velocity change from a single contact)
     const candidates: [PartKey, number][] = [];
     const near = (key: PartKey) => {

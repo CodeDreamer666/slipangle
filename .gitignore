@@ -10,3 +10,4 @@ dist
 src/generated/
 .handling-test.mjs
 .lap-test.mjs
+.race-test.mjs

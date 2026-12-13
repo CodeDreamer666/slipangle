@@ -1,0 +1,502 @@
+// Race mode core: racing line, AI drivers, grid, start lights, positions and finish. No DOM here, so the headless
+// race test (tools/race-test.ts) runs exactly this code.
+import { Vector3, Quaternion } from '@babylonjs/core';
+import { Track, ROAD_HALF, KERB_W } from './track';
+import { Vehicle, Inputs } from './vehicle';
+import { CAR } from './carModel';
+import { Driver } from './teams';
+
+const G = 9.81;
+const KA = 1.225 * 4.6 / (2 * 800);   // downforce per kg per (m/s)^2 — same numbers as the car (CLA 4.6, 800 kg)
+const KD = 1.225 * 1.30 / (2 * 800);  // drag
+const LINE_W = ROAD_HALF - 0.75;      // racing line may put the outer wheels onto the kerb edge
+const LANE_W = ROAD_HALF - 0.95;      // limit for overtaking lines
+const CAR_LEN = 5.6, CAR_WID = 2.0;
+const PASS_MAX = 4.5;                 // furthest a passing move may take a car from the racing line (m)
+// the steering help caps the turn rate at about this much sideways grip; keep a margin under it so the AI can still correct
+const AID_MU = 1.05 * 1.75 * Number((globalThis as any).process?.env?.AID_M || 0.94), AID_KA = 0.6 * 4.6 / 800;
+const aidV = (k: number) => { const den = k - AID_MU * AID_KA; return den <= 1e-6 ? 97 : Math.sqrt(AID_MU * G / den); };
+
+const wrap = (x: number, L: number) => { x %= L; if (x > L / 2) x -= L; if (x < -L / 2) x += L; return x; };
+const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
+
+/** Minimum-curvature racing line across the track width, as a lateral offset per track point (+ = left). */
+export class RacingLine {
+  lat: Float32Array; k: Float32Array; n: number;
+  constructor(public T: Track) {
+    const n = T.n; this.n = n;
+    const lat = new Float32Array(n);
+    // Minimum-curvature line: start with the shortest path (pull each point toward the middle of its neighbours),
+    // then relax the bending (each point toward where a smooth curve through its neighbours puts it), always inside
+    // the track edges. Gives outside-inside-outside through bends and the widest arc through long ones.
+    const P = (i: number) => { i = (i + n) % n; return [T.px[i] - T.tz[i] * lat[i], T.pz[i] + T.tx[i] * lat[i]]; };
+    const relax = (i: number, mx: number, mz: number, w: number) => {
+      const l = -(mx - T.px[i]) * T.tz[i] + (mz - T.pz[i]) * T.tx[i];
+      lat[i] = clamp(lat[i] + (l - lat[i]) * w, -LINE_W, LINE_W);
+    };
+    for (const k of [40, 20, 10]) for (let it = 0; it < 80; it++) for (let i = 0; i < n; i++) {
+      const a = P(i - k), b = P(i + k); relax(i, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, 0.7);
+    }
+    for (const k of [24, 14, 8, 5, 3]) for (let it = 0; it < 220; it++) for (let i = 0; i < n; i++) {
+      const a = P(i - k), b = P(i + k), a2 = P(i - 2 * k), b2 = P(i + 2 * k);
+      relax(i, (4 * (a[0] + b[0]) - a2[0] - b2[0]) / 6, (4 * (a[1] + b[1]) - a2[1] - b2[1]) / 6, 0.35);
+    }
+    this.lat = lat;
+    // signed curvature of the line itself (circle through points 4 apart), lightly smoothed
+    const x = (i: number) => T.px[i] - T.tz[i] * lat[i], z = (i: number) => T.pz[i] + T.tx[i] * lat[i];
+    const raw = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = (i - 4 + n) % n, b = (i + 4) % n;
+      const ax = x(a), az = z(a), bx = x(i), bz = z(i), cx = x(b), cz = z(b);
+      const cr = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+      const d = Math.hypot(bx - ax, bz - az) * Math.hypot(cx - bx, cz - bz) * Math.hypot(cx - ax, cz - az);
+      raw[i] = d > 1e-6 ? 2 * cr / d : 0;
+    }
+    this.k = new Float32Array(n);
+    for (let i = 0; i < n; i++) { let s = 0; for (let j = -3; j <= 3; j++) s += raw[(i + j + n) % n]; this.k[i] = s / 7; }
+  }
+  /** lateral offset of the line at track distance d (interpolated) */
+  latAt(d: number): number {
+    const T = this.T; const L = T.length; d = ((d % L) + L) % L;
+    const s = T.sample(d); const i = s.i, j = (i + 1) % T.n;
+    const seg = (j === 0 ? L : T.dist[j]) - T.dist[i]; const t = seg > 0 ? (d - T.dist[i]) / seg : 0;
+    return this.lat[i] + (this.lat[j] - this.lat[i]) * t;
+  }
+  /** Speed the car can hold on the line at each point, for a driver using `mu` of grip. */
+  profile(mu: number, brakeMu: number): Float32Array {
+    const T = this.T, n = T.n; const v = new Float32Array(n);
+    const ds = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const x0 = T.px[i] - T.tz[i] * this.lat[i], z0 = T.pz[i] + T.tx[i] * this.lat[i];
+      const x1 = T.px[j] - T.tz[j] * this.lat[j], z1 = T.pz[j] + T.tx[j] * this.lat[j];
+      ds[i] = Math.hypot(x1 - x0, z1 - z0);
+    }
+    for (let i = 0; i < n; i++) {
+      let k = 0; for (let j = -2; j <= 2; j++) k = Math.max(k, Math.abs(this.k[(i + j + n) % n]));
+      const den = k - mu * KA;
+      v[i] = Math.min(den <= 1e-6 ? 97 : Math.min(97, Math.sqrt(mu * G / den)), aidV(k) * Math.sqrt(Math.min(1, mu / 1.84)));
+    }
+    // braking pass (backwards): grip left over from cornering, plus drag
+    for (let pass = 0; pass < 2; pass++) for (let s = 2 * n - 1; s >= 0; s--) {
+      const i = s % n, j = (i + 1) % n;
+      const vj = v[j]; const aTot = brakeMu * (G + KA * vj * vj);
+      const aLat = vj * vj * Math.abs(this.k[j]);
+      const aLong = Math.sqrt(Math.max(0, aTot * aTot - aLat * aLat)) * 0.92 + KD * vj * vj;
+      v[i] = Math.min(v[i], Math.sqrt(vj * vj + 2 * aLong * ds[i]));
+    }
+    // acceleration pass (forwards): engine power and rear grip
+    for (let pass = 0; pass < 2; pass++) for (let s = 0; s < 2 * n; s++) {
+      const i = s % n, j = (i + 1) % n; const vi = v[i];
+      const aTot = mu * (G + KA * vi * vi) * 0.62;
+      const aLat = vi * vi * Math.abs(this.k[i]);
+      const aGrip = Math.sqrt(Math.max(0, aTot * aTot - aLat * aLat));
+      const aPow = 0.93 * 746000 / (800 * Math.max(vi, 6));
+      const acc = Math.max(0.5, Math.min(aGrip, aPow) - KD * vi * vi);
+      v[j] = Math.min(v[j], Math.sqrt(vi * vi + 2 * acc * ds[i]));
+    }
+    return v;
+  }
+}
+
+export interface RaceCar {
+  idx: number;
+  driver: Driver;
+  v: Vehicle;
+  ai: AIDriver | null;
+  // tracking (updated every physics step)
+  hint: number; d: number; lat: number; spd: number; heading: number; trackHeading: number;
+  prog: number;          // metres covered since the start line (negative on the grid)
+  lastD: number;
+  finished: boolean; finishT: number;
+  pos: number;           // 1-based position
+  bestLap: number; lapStart: number; lapsDone: number;
+  stuckT: number; respawns: number; contacts: number;
+}
+
+/** One AI driver: follows the racing line at its own pace, races other cars and gets itself out of trouble. */
+export class AIDriver {
+  prof: Float32Array;
+  off = 0; offTarget = 0;       // lateral shift from the racing line (m, + = left)
+  passing: RaceCar | null = null;
+  lastDefend = -10; defendOff = 0; passSide = 1; waitRejoin = false; waitT = 0;
+  mu: number; brakeMu: number;
+  dbg = '';
+  forceOff: number | null = null; // tests only: drive a fixed distance off the racing line
+  react: number;
+  vary = 1;
+  private varyT = 0;
+  constructor(public line: RacingLine, public pace: number, seed: number) {
+    // grip the driver dares to use: a top driver gets right to the car's limit, slower ones leave a margin
+    this.mu = (Number((globalThis as any).process?.env?.AI_MU) || 1.84) * pace;
+    this.brakeMu = (Number((globalThis as any).process?.env?.AI_BMU) || 1.66) * pace;
+    this.prof = line.profile(this.mu, this.brakeMu);
+    const r = Math.sin(seed * 12.9898) * 43758.5453; const f = r - Math.floor(r);
+    this.react = 0.16 + f * 0.16;
+  }
+
+  profAt(d: number): number {
+    const T = this.line.T; const s = T.sample(d); const j = (s.i + 1) % T.n; const L = T.length;
+    const seg = (j === 0 ? L : T.dist[j]) - T.dist[s.i]; const t = seg > 0 ? (((d % L) + L) % L - T.dist[s.i]) / seg : 0;
+    return this.prof[s.i] + (this.prof[j] - this.prof[s.i]) * clamp(t, 0, 1);
+  }
+
+  /** Fastest speed allowed now so the car can still make every bend of the path it is about to drive (off the
+   *  racing line the bends are tighter, so the racing-line speeds would be too fast there). */
+  private pathSpeed(me: RaceCar, spd: number): number {
+    const T = this.line.T, n = T.n, lat = this.line.lat;
+    const mu = this.mu * this.vary, bmu = this.brakeMu;
+    const horizon = 30 + spd * spd / (2 * bmu * G * 1.1);
+    const step = 4; // track points are 2 m apart
+    // from where the car is now, onto the planned line (pure pursuit closes the gap over about one look-ahead)
+    const offNow = me.lat - this.line.lat[me.hint], Ld = 6 + spd * 0.3;
+    const offAt = (s: number) => { const plan = this.off + (this.offTarget - this.off) * Math.min(1, s / 35); return offNow + (plan - offNow) * Math.min(1, s / Ld); };
+    const P = (k: number, s: number) => {
+      const i = (me.hint + k) % n; const l = clamp(lat[i] + offAt(s), -LANE_W - 0.6, LANE_W + 0.6);
+      return [T.px[i] - T.tz[i] * l, T.pz[i] + T.tx[i] * l];
+    };
+    let vAllow = 999;
+    let prev = P(0, 0), cur = P(step, step * 2);
+    for (let k = step; k * 2 <= horizon; k += step) {
+      const next = P(k + step, (k + step) * 2);
+      const cr = (cur[0] - prev[0]) * (next[1] - prev[1]) - (cur[1] - prev[1]) * (next[0] - prev[0]);
+      const dd = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) * Math.hypot(next[0] - cur[0], next[1] - cur[1]) * Math.hypot(next[0] - prev[0], next[1] - prev[1]);
+      const kap = dd > 1e-6 ? Math.abs(2 * cr / dd) : 0;
+      const den = kap - mu * KA;
+      const vmax = Math.min((den <= 1e-6 ? 97 : Math.sqrt(mu * G / den)) * 0.98, aidV(kap));
+      const dec = bmu * (G + KA * vmax * vmax) * 0.8;
+      vAllow = Math.min(vAllow, Math.sqrt(vmax * vmax + 2 * dec * Math.max(0, k * 2 - 6)));
+      prev = cur; cur = next;
+    }
+    return vAllow;
+  }
+
+  drive(me: RaceCar, cars: RaceCar[], time: number, dt: number, out: Inputs) {
+    const T = this.line.T, L = T.length;
+    const spd = Math.max(0, me.v.fwdSpeed);
+    // small lap-to-lap variation so the same driver is not a metronome
+    this.varyT -= dt; if (this.varyT <= 0) { this.varyT = 4 + Math.random() * 4; this.vary = 1 - Math.random() * 0.012; }
+    const lineHere = this.line.latAt(me.d);
+    const offRoad = Math.abs(me.lat) > ROAD_HALF + 0.4;
+
+    // ---------------- traffic ----------------
+    let vCap = 999;
+    let block: RaceCar | null = null, blockGap = 1e9;
+    let lo = -LANE_W, hi = LANE_W;       // where I may put the car (absolute lateral position) because of cars alongside
+    for (const o of cars) {
+      if (o === me || (o.finished && o.spd < 5)) continue;
+      const gap = wrap(o.d - me.d, L);
+      if (gap < -CAR_LEN * 1.6 || gap > 90) continue;
+      if (Math.abs(o.lat) > ROAD_HALF + KERB_W + 2 && Math.abs(gap) > CAR_LEN) continue; // off in the run-off: ignore
+      if (Math.abs(gap) < CAR_LEN * 1.3) {
+        // alongside: leave a car's width of air between us; the car further back gives way if squeezed
+        const need = CAR_WID + 0.8, sep = o.lat - me.lat;
+        if (Math.abs(sep) < need + 0.6) {
+          if (sep >= 0) hi = Math.min(hi, o.lat - need); else lo = Math.max(lo, o.lat + need);
+          if (gap > 0.5 && Math.abs(sep) < CAR_WID + 0.3) vCap = Math.min(vCap, o.spd - 1.5);
+        }
+        continue;
+      }
+      // where I will be when I reach them (I close onto my planned line over about one look-ahead)
+      const Ldn = 6 + spd * 0.3, offNow = me.lat - lineHere, f = Math.min(1, Math.max(0, gap) / Ldn);
+      const myLatThere = clamp(this.line.latAt(o.d) + offNow + (this.offTarget - offNow) * f, -LANE_W - 0.6, LANE_W + 0.6);
+      const closing = Math.max(0, spd - o.spd);
+      const margin = CAR_WID + 0.5 + Math.min(1.5, closing * 0.06);
+      if (gap > 0 && (Math.abs(o.lat - myLatThere) < margin || Math.abs(o.lat - me.lat) < margin - 0.2 && gap < 25 + closing)) {
+        // a car ahead in my lane: keep about a third of a second behind it unless I get past
+        if (gap < blockGap) { blockGap = gap; block = o; }
+        const want = 3 + spd * 0.3;
+        const free = gap - CAR_LEN - want;
+        vCap = Math.min(vCap, o.spd + (free > 0 ? Math.sqrt(2 * 8 * free) : free * 1.5));
+      }
+    }
+    const squeezed = lo > hi;
+    if (squeezed) { const m = (lo + hi) / 2; lo = hi = m; }
+
+    // ---------------- overtaking and defending ----------------
+    if (block && blockGap < 50 + Math.max(0, spd - block.spd) * 3) {
+      const theirPace = block.ai ? block.ai.profAt(me.d + 40) * block.ai.pace : block.spd;
+      const faster = spd > block.spd + 1 || this.profAt(me.d + 40) * this.pace > theirPace + 0.4;
+      if (faster && this.passing !== block) {
+        // pick the side with room; prefer the inside of the next corner
+        let kNext = 0; for (let s = 20; s <= 160; s += 10) { const k = this.line.k[T.sample(me.d + s).i]; if (Math.abs(k) > Math.abs(kNext)) kNext = k; }
+        const sides = kNext >= 0 ? [1, -1] : [-1, 1];
+        for (const sd of sides) {
+          const latGoal = clamp(block.lat + sd * (CAR_WID + 1.0), -LANE_W, LANE_W);
+          if (Math.abs(latGoal - block.lat) < CAR_WID + 0.6) continue; // no room on this side
+          if (Math.abs(latGoal - this.line.latAt(block.d)) > PASS_MAX) continue; // too far off the line: too slow, too risky
+          let free = true;
+          for (const o of cars) {
+            if (o === me || o === block) continue;
+            const g = wrap(o.d - me.d, L);
+            if (g > -CAR_LEN * 1.5 && g < blockGap + 30 && Math.abs(o.lat - latGoal) < CAR_WID + 0.6) { free = false; break; }
+          }
+          if (free) { this.passing = block; this.passSide = sd; break; }
+        }
+      }
+    }
+    if (this.passing) {
+      const g = wrap(this.passing.d - me.d, L);
+      if (g < -CAR_LEN * 1.5 || g > 100) { this.passing = null; this.offTarget = 0; }
+      else {
+        // beside them, kept on the road at their position; give up the move if the gap has closed
+        const goal = clamp(this.passing.lat + this.passSide * (CAR_WID + 1.0), -LANE_W, LANE_W);
+        if (Math.abs(goal - this.passing.lat) < CAR_WID + 0.5 && g > CAR_LEN) { this.passing = null; this.offTarget = 0; }
+        else {
+          const ot = goal - this.line.latAt(this.passing.d);
+          if (Math.abs(ot) > PASS_MAX + 0.5) { this.passing = null; this.offTarget = 0; } else this.offTarget = ot;
+        }
+      }
+    } else {
+      this.offTarget = 0;
+      // defend once: move toward the side of a car closing in from behind (not when it is already alongside)
+      for (const o of cars) {
+        if (o === me) continue;
+        const g = wrap(o.d - me.d, L);
+        if (g < -CAR_LEN * 1.6 && g > -20 && o.spd > spd + 1.5 && time - this.lastDefend > 5) {
+          const side = Math.sign(o.lat - lineHere);
+          if (side !== 0) { this.defendOff = side * 1.4; this.lastDefend = time; }
+        }
+      }
+      if (time - this.lastDefend < 2.5) this.offTarget = this.defendOff;
+    }
+    if (this.forceOff !== null) this.offTarget = this.forceOff;
+    // stay on the road and clear of cars alongside
+    this.offTarget = clamp(this.offTarget, -2 * LANE_W, 2 * LANE_W);
+    if (lo > -LANE_W || hi < LANE_W) this.offTarget = clamp(this.offTarget, lo - lineHere, hi - lineHere);
+    if (offRoad) {
+      // rejoin: wait beside the track while cars are coming, then come back at the road edge
+      const side = Math.sign(me.lat);
+      const edge = side * (ROAD_HALF - 1.3);
+      let traffic = false;
+      for (const o of cars) {
+        if (o === me) continue;
+        const g = wrap(o.d - me.d, L);
+        if (g > -90 && g < 8 && Math.abs(o.lat - edge) < 4 && o.spd > spd + 4) { traffic = true; break; }
+      }
+      this.waitT = traffic ? this.waitT + dt : 0;
+      if (this.waitT > 3) traffic = false;   // do not wait for ever: come back carefully at the edge
+      const tgt = traffic ? side * Math.max(Math.min(Math.abs(me.lat), ROAD_HALF + 3), ROAD_HALF + 1.8) : edge;
+      this.off = this.offTarget = tgt - lineHere;
+      this.waitRejoin = traffic;
+    } else this.waitRejoin = false;
+    // change lanes briskly on straights, gently in bends
+    const rate = (1.0 + spd * 0.035) / (1 + Math.abs(this.line.k[me.hint]) * 80) * dt;
+    this.off += clamp(this.offTarget - this.off, -rate, rate);
+
+    // ---------------- speed ----------------
+    const look = spd * 0.12 + 2;
+    let vT = this.profAt(me.d + look) * this.vary;
+    if (Math.abs(this.off) > 0.3 || Math.abs(this.offTarget) > 0.3) vT = Math.min(vT, this.pathSpeed(me, spd));
+    if (squeezed) vT = Math.min(vT, spd - 2);
+    // lap one: the pack is tight, so brake a little earlier with cars just ahead
+    if (time < 40 && block && blockGap < 35) vT *= 0.95;
+    vT = Math.min(vT, vCap);
+    if (offRoad) vT = Math.min(vT, this.waitRejoin ? 12 : 26);
+    // pointing the wrong way: creep round
+    const hErr = Math.abs(wrap(me.heading - me.trackHeading, Math.PI * 2));
+    if (hErr > 1.3) vT = Math.min(vT, 8);
+
+    // ---------------- steering: pure pursuit on the planned path ----------------
+    const Ld = 6 + spd * 0.3;
+    const dT = me.d + Ld;
+    const s = T.sample(dT);
+    const latT = offRoad ? lineHere + this.off : clamp(this.line.latAt(dT) + this.off, -LANE_W - 0.6, LANE_W + 0.6);
+    const tx = s.x - s.tz * latT, tz = s.z + s.tx * latT;
+    const p = me.v.vis.root.position;
+    const dx = tx - p.x, dz = tz - p.z; const dist = Math.max(2, Math.hypot(dx, dz));
+    const alpha = wrap(Math.atan2(dx, dz) - me.heading, Math.PI * 2);
+    const kappa = 2 * Math.sin(alpha) / dist;          // path curvature that reaches the target point
+    const vC = Math.max(4, spd);
+    const Lw = CAR.frontZ - CAR.rearZ;
+    const maxSteer = 0.34 / (1 + spd * 0.045) + 0.035;
+    const aMax = 1.05 * 1.75 * (G + 0.6 * spd * spd * 4.6 / 800);
+    // steering help (on for the AI) turns the stick into a yaw-rate request; below ~50 km/h it is a plain wheel angle
+    const blend = clamp((spd - 6) / 8, 0, 1);
+    const stHigh = kappa * vC / Math.min(maxSteer * vC / Lw, aMax / vC);
+    const stLow = Math.atan(kappa * Lw) / maxSteer;
+    out.steer = clamp(stLow + (stHigh - stLow) * blend, -1, 1);
+
+    this.dbg = `off=${this.off.toFixed(1)} offT=${this.offTarget.toFixed(1)} line=${lineHere.toFixed(1)} vT=${(vT * 3.6).toFixed(0)} prof=${(this.profAt(me.d + look) * 3.6).toFixed(0)} cap=${(vCap * 3.6).toFixed(0)} lo=${lo.toFixed(1)} hi=${hi.toFixed(1)} pass=${this.passing?.driver.code ?? '-'} def=${(time - this.lastDefend).toFixed(1)}`;
+    const e = vT - spd;
+    if (e > 0) { out.throttle = clamp(0.35 + e * 0.5, 0, 1); out.brake = 0; }
+    else { out.throttle = e > -1 ? clamp(0.3 + e * 0.3, 0, 1) : 0; out.brake = e < -0.6 ? clamp(-e * 0.22, 0, 1) : 0; }
+    // catching a slide: the car is moving in a different direction from where it points. Ease off the throttle and the
+    // brakes so the tyres can grip again, and steer along the direction of travel
+    const vel = me.v.body.getLinearVelocity();
+    if (spd > 10) {
+      const slip = wrap(Math.atan2(vel.x, vel.z) - me.heading, Math.PI * 2);
+      if (Math.abs(slip) > 0.14) {
+        out.throttle = Math.min(out.throttle, Math.abs(slip) > 0.25 ? 0 : 0.2);
+        out.brake = Math.min(out.brake, 0.3);
+        if (Math.abs(slip) > 0.25) out.steer = clamp(slip * 2.5, -1, 1);
+      }
+    }
+    out.noReverse = true;
+  }
+}
+
+export type RacePhase = 'grid' | 'lights' | 'go' | 'done';
+
+/** Runs a race: grid, start lights, progress, positions, finish order. */
+export class Race {
+  cars: RaceCar[] = [];
+  line: RacingLine;
+  phase: RacePhase = 'grid';
+  time = 0;            // race clock (from lights out)
+  phaseT = 0;
+  lightsOn = 0;        // 0..5 red lights lit
+  outDelay = 1;
+  finishOrder: RaceCar[] = [];
+  leaderDone = false;
+  inputs: Inputs[] = [];
+  onContact: ((a: RaceCar, b: RaceCar | null) => void) | null = null;
+
+  constructor(public T: Track, public laps: number, line?: RacingLine) {
+    this.line = line ?? new RacingLine(T);
+  }
+
+  add(driver: Driver, v: Vehicle, isAI: boolean, seed: number): RaceCar {
+    const c: RaceCar = {
+      idx: this.cars.length, driver, v, ai: isAI ? new AIDriver(this.line, driver.pace, seed) : null,
+      hint: 0, d: 0, lat: 0, spd: 0, heading: 0, trackHeading: 0, prog: 0, lastD: 0,
+      finished: false, finishT: 0, pos: this.cars.length + 1, bestLap: Infinity, lapStart: 0, lapsDone: 0,
+      stuckT: 0, respawns: 0, contacts: 0,
+    };
+    this.cars.push(c); this.inputs.push({ throttle: 0, brake: 1, steer: 0 });
+    return c;
+  }
+
+  /** Grid slot k (0 = pole): two staggered columns, 8 m apart, behind the start line. */
+  gridSlot(k: number) {
+    const back = 14 + k * 8;
+    const lat = k % 2 === 0 ? 2.6 : -2.6;
+    const d = this.T.length - back;
+    const s = this.T.sample(d);
+    return { pos: new Vector3(s.x - s.tz * lat, 0.03, s.z + s.tx * lat), heading: Math.atan2(s.tx, s.tz), d, lat, back };
+  }
+
+  /** order: car indexes in grid order */
+  start(order: number[]) {
+    order.forEach((ci, k) => {
+      const c = this.cars[ci]; const g = this.gridSlot(k);
+      c.v.reset(g.pos, g.heading, 0);
+      const q = this.T.query(g.pos.x, g.pos.z, 0);
+      c.hint = q.i; c.d = g.d; c.lastD = g.d; c.lat = g.lat; c.prog = -g.back; c.spd = 0;
+      c.finished = false; c.finishT = 0; c.pos = k + 1; c.bestLap = Infinity; c.lapStart = 0; c.lapsDone = 0;
+      c.stuckT = 0; c.respawns = 0; c.contacts = 0;
+      if (c.ai) { c.ai.off = 0; c.ai.offTarget = 0; c.ai.passing = null; }
+    });
+    this.phase = 'grid'; this.phaseT = 0; this.time = 0; this.lightsOn = 0; this.finishOrder = []; this.leaderDone = false;
+    this.outDelay = 0.6 + Math.random() * 1.8;
+  }
+
+  get player(): RaceCar | undefined { return this.cars.find(c => !c.ai); }
+
+  /** Before each physics step: AI inputs (the player's inputs are passed in) and each car's preStep. */
+  preStep(dt: number, playerInput: Inputs) {
+    this.phaseT += dt;
+    if (this.phase === 'grid' && this.phaseT > 1.0) { this.phase = 'lights'; this.phaseT = 0; }
+    if (this.phase === 'lights') {
+      this.lightsOn = Math.min(5, 1 + Math.floor(this.phaseT));
+      if (this.phaseT >= 5 + this.outDelay) { this.phase = 'go'; this.phaseT = 0; this.lightsOn = 0; this.time = 0; }
+    }
+    const racing = this.phase === 'go' || this.phase === 'done';
+    if (racing) this.time += dt;
+    for (const c of this.cars) {
+      const inp = this.inputs[c.idx];
+      if (!racing) { inp.throttle = 0; inp.brake = 1; inp.steer = 0; inp.noReverse = true; }
+      else if (!c.ai) { inp.throttle = playerInput.throttle; inp.brake = playerInput.brake; inp.steer = playerInput.steer; inp.noReverse = playerInput.noReverse; }
+      else if (this.time < c.ai.react) { inp.throttle = 0; inp.brake = 1; inp.steer = 0; }
+      else if (c.finished && this.time - c.finishT > 1) { c.ai.drive(c, this.cars, this.time, dt, inp); inp.throttle = Math.min(inp.throttle, c.spd > 40 ? 0 : 0.5); }
+      else c.ai.drive(c, this.cars, this.time, dt, inp);
+      c.v.preStep(dt, inp);
+    }
+  }
+
+  /** After each physics step: progress, laps, positions, finish, recovery. */
+  postStep(dt: number) {
+    const T = this.T, L = T.length;
+    const racing = this.phase === 'go' || this.phase === 'done';
+    for (const c of this.cars) {
+      c.v.postStep(dt);
+      const root = c.v.vis.root; const p = root.position;
+      const q = T.query(p.x, p.z, c.hint); c.hint = q.i;
+      const dEx = q.d + (p.x - T.px[q.i]) * T.tx[q.i] + (p.z - T.pz[q.i]) * T.tz[q.i];
+      c.d = ((dEx % L) + L) % L; c.lat = q.lat; c.spd = c.v.speed;
+      const qt = root.rotationQuaternion ?? Quaternion.Identity();
+      // heading from the body's forward axis
+      const fx = 2 * (qt.x * qt.z + qt.w * qt.y), fz = 1 - 2 * (qt.x * qt.x + qt.y * qt.y);
+      c.heading = Math.atan2(fx, fz); c.trackHeading = Math.atan2(T.tx[q.i], T.tz[q.i]);
+      let dd = wrap(c.d - c.lastD, L); c.lastD = c.d;
+      if (Math.abs(dd) > 40) dd = 0;
+      if (!racing) continue;
+      c.prog += dd;
+      // the start line is at progress 0, so lap k ends when progress passes k laps
+      while (!c.finished && c.prog >= (c.lapsDone + 1) * L) {
+        c.bestLap = Math.min(c.bestLap, this.time - c.lapStart);
+        c.lapsDone++; c.lapStart = this.time;
+        if (c.lapsDone >= this.laps) { c.finished = true; c.finishT = this.time; this.finishOrder.push(c); this.phase = 'done'; }
+      }
+      this.recover(c, dt);
+    }
+    // positions: finished cars in finishing order, then by distance covered
+    const sorted = this.cars.slice().sort((a, b) => {
+      if (a.finished && b.finished) return a.finishT - b.finishT;
+      if (a.finished) return -1; if (b.finished) return 1;
+      return b.prog - a.prog;
+    });
+    sorted.forEach((c, i) => { c.pos = i + 1; });
+  }
+
+  /** AI cars that are stuck, beached or facing the wrong way for too long get put back on the track. */
+  private recover(c: RaceCar, dt: number) {
+    if (!c.ai || c.finished) return;
+    const wrongWay = Math.abs(wrap(c.heading - c.trackHeading, Math.PI * 2)) > 1.6;
+    const up = c.v.vis.root.rotationQuaternion ? 1 - 2 * (c.v.vis.root.rotationQuaternion.x ** 2 + c.v.vis.root.rotationQuaternion.z ** 2) : 1;
+    const offTrack = Math.abs(c.lat) > ROAD_HALF + KERB_W + 0.6;
+    if ((c.spd < 3 || wrongWay || up < 0.3) && this.time > 3) c.stuckT += dt;
+    else if (offTrack && this.time > 3) c.stuckT += dt * 0.5;   // beached in the run-off for ~7 s
+    else c.stuckT = Math.max(0, c.stuckT - dt * 2);
+    if (c.stuckT < 3.5) return;
+    if (this.respawn(c, c.stuckT >= 10)) c.respawns++;
+  }
+
+  /** Put a car back on the racing line a little behind where it is: never on top of another car, and (unless forced)
+   *  only when no moving car is coming up behind. Returns false if there is no safe spot yet. */
+  respawn(c: RaceCar, force = false): boolean {
+    const L = this.T.length;
+    let dR = NaN;
+    for (const back of [5, 20, 35, -15, 50]) {
+      const dd = c.d - back, lt = this.line.latAt(dd);
+      let ok = true;
+      for (const o of this.cars) {
+        if (o === c) continue;
+        const g = wrap(o.d - dd, L);
+        if (Math.abs(g) < 12 && Math.abs(o.lat - lt) < 4) { ok = false; break; }       // a car sits there
+        if (!force && o.spd >= 8 && g > -45 && g < 12 && Math.abs(o.lat) < ROAD_HALF + 2) { ok = false; break; } // one is coming
+      }
+      if (ok) { dR = dd; break; }
+    }
+    if (Number.isNaN(dR)) return false;
+    const s = this.T.sample(dR); const lat = this.line.latAt(dR);
+    c.v.reset(new Vector3(s.x - s.tz * lat, 0.03, s.z + s.tx * lat), Math.atan2(s.tx, s.tz), 12);
+    c.stuckT = 0; c.lastD = ((dR % L) + L) % L; c.prog -= wrap(c.d - c.lastD, L); c.d = c.lastD; c.hint = s.i;
+    if (c.ai) { c.ai.off = 0; c.ai.offTarget = 0; c.ai.passing = null; }
+    return true;
+  }
+
+  /** Gap in seconds from car a back to car b (b behind), from distance and b's average speed. */
+  gap(a: RaceCar, b: RaceCar): number {
+    if (a.finished && b.finished) return b.finishT - a.finishT;
+    const vAvg = Math.max(20, b.prog / Math.max(1, this.time));
+    return Math.max(0, (a.prog - b.prog) / vAvg);
+  }
+
+  /** Estimated race time for a car still running (for the results table). */
+  estimate(c: RaceCar): number {
+    if (c.finished) return c.finishT;
+    const vAvg = Math.max(20, c.prog / Math.max(1, this.time));
+    return this.time + (this.laps * this.T.length - c.prog) / vAvg;
+  }
+}

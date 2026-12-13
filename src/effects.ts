@@ -11,6 +11,7 @@ const SKID_SEG = 2400;
 export class Effects {
   smoke: ParticleSystem[] = [];
   sparks: ParticleSystem;
+  floorSp: ParticleSystem;
   dust: ParticleSystem;
   bigSmoke: ParticleSystem;
   private skid: Mesh; private skidPos: Float32Array; private skidCol: Float32Array; private skidIdx = 0;
@@ -39,18 +40,34 @@ export class Effects {
       ps.start();
       this.smoke.push(ps);
     }
-    const sp = new ParticleSystem('sparks', q === 'low' ? 160 : 400, scene);
+    // impact sparks (metal and carbon hitting a wall): short, hot, mostly along the car's path
+    const sp = new ParticleSystem('sparks', q === 'low' ? 160 : 320, scene);
     sp.particleTexture = sparkTex;
     sp.emitter = new Vector3(0, -100, 0);
-    sp.color1 = new Color4(1.0, 0.85, 0.45, 1); sp.color2 = new Color4(1.0, 0.6, 0.2, 1); sp.colorDead = new Color4(1, 0.3, 0.05, 0);
-    sp.minSize = 0.03; sp.maxSize = 0.07; sp.minLifeTime = 0.15; sp.maxLifeTime = 0.5;
-    sp.minScaleY = 4; sp.maxScaleY = 9;
+    sp.color1 = new Color4(2.2, 1.9, 1.3, 1); sp.color2 = new Color4(1.9, 1.4, 0.7, 1); sp.colorDead = new Color4(1, 0.35, 0.05, 0);
+    sp.minSize = 0.015; sp.maxSize = 0.03; sp.minLifeTime = 0.08; sp.maxLifeTime = 0.3;
+    sp.minScaleY = 8; sp.maxScaleY = 20;
     sp.billboardMode = ParticleSystem.BILLBOARDMODE_STRETCHED;
     sp.blendMode = ParticleSystem.BLENDMODE_ADD; sp.gravity = new Vector3(0, -9.81, 0);
-    sp.direction1 = new Vector3(-2, 0.5, -6); sp.direction2 = new Vector3(2, 3, -2);
-    sp.minEmitPower = 3; sp.maxEmitPower = 9; sp.emitRate = 0; sp.updateSpeed = 1 / 60;
+    sp.direction1 = new Vector3(-2, 0.5, -2); sp.direction2 = new Vector3(2, 3, 2);
+    sp.minEmitPower = 1; sp.maxEmitPower = 1; sp.emitRate = 0; sp.updateSpeed = 1 / 60;
     sp.start();
     this.sparks = sp;
+    // Floor sparks. Real F1 sparks come from titanium skid blocks set into the plank under the car: when the floor
+    // touches the road at speed they give short, thin, very bright white-yellow streaks that shoot back and low along
+    // the road from under the car and die out within a few metres (they do not spray up or sideways).
+    const fs = new ParticleSystem('floorSparks', q === 'low' ? 240 : 500, scene);
+    fs.particleTexture = sparkTex;
+    fs.emitter = new Vector3(0, -100, 0);
+    fs.minEmitBox = new Vector3(-0.08, 0, -0.08); fs.maxEmitBox = new Vector3(0.08, 0, 0.08);
+    fs.color1 = new Color4(2.6, 2.45, 2.1, 1); fs.color2 = new Color4(2.4, 2.0, 1.25, 1); fs.colorDead = new Color4(1.4, 0.55, 0.12, 0);
+    fs.minSize = 0.011; fs.maxSize = 0.022; fs.minLifeTime = 0.06; fs.maxLifeTime = 0.2;
+    fs.minScaleY = 16; fs.maxScaleY = 34;
+    fs.billboardMode = ParticleSystem.BILLBOARDMODE_STRETCHED;
+    fs.blendMode = ParticleSystem.BLENDMODE_ADD; fs.gravity = new Vector3(0, -9.81, 0);
+    fs.minEmitPower = 1; fs.maxEmitPower = 1; fs.emitRate = 0; fs.updateSpeed = 1 / 120;
+    fs.start();
+    this.floorSp = fs;
     const du = new ParticleSystem('dust', q === 'low' ? 120 : 260, scene);
     du.particleTexture = smokeTex; du.emitter = new Vector3(0, -100, 0);
     du.color1 = new Color4(0.62, 0.55, 0.44, 0.45); du.color2 = new Color4(0.55, 0.5, 0.4, 0.3); du.colorDead = new Color4(0.6, 0.55, 0.45, 0);
@@ -103,19 +120,31 @@ export class Effects {
     ps.manualEmitCount = (ps.manualEmitCount < 0 ? 0 : ps.manualEmitCount) + Math.round(amount * (this.q === 'low' ? 2 : 3));
   }
 
+  /** Impact sparks at p; dir is roughly where they fly (world m/s). */
   sparkAt(p: Vector3, n: number, dir?: Vector3) {
     (this.sparks.emitter as Vector3).copyFrom(p);
-    if (dir) {
-      this.sparks.direction1 = dir.scale(0.7).add(new Vector3(-1.5, 0.4, -1.5));
-      this.sparks.direction2 = dir.scale(1.2).add(new Vector3(1.5, 2.5, 1.5));
-    }
+    const d = dir ?? Vector3.Zero();
+    this.sparks.direction1.set(d.x * 0.5 - 2, d.y * 0.5 + 0.3, d.z * 0.5 - 2);
+    this.sparks.direction2.set(d.x * 1.0 + 2, d.y * 1.0 + 2.2, d.z * 1.0 + 2);
     this.sparks.manualEmitCount = Math.max(0, this.sparks.manualEmitCount) + n;
+  }
+
+  /** Skid-block sparks from under a car at p moving with velocity carVel; k 0..1 is how hard the floor is hitting. */
+  floorSparks(p: Vector3, carVel: Vector3, k: number) {
+    const fs = this.floorSp;
+    (fs.emitter as Vector3).copyFrom(p);
+    // world velocity: between 30 % and 75 % of the car's, so from the car they streak backwards; a little up, almost no sideways
+    const sx = -carVel.z, sz = carVel.x; const sl = Math.hypot(sx, sz) || 1; const lx = sx / sl * 0.7, lz = sz / sl * 0.7;
+    fs.direction1.set(carVel.x * 0.3 - lx, 0.15, carVel.z * 0.3 - lz);
+    fs.direction2.set(carVel.x * 0.75 + lx, 0.9, carVel.z * 0.75 + lz);
+    const n = Math.round((this.q === 'low' ? 1.5 : 2.5) * (0.5 + k) + Math.random());
+    fs.manualEmitCount = Math.max(0, fs.manualEmitCount) + n;
   }
 
   impact(p: Vector3, strength: number, vel: Vector3) {
     (this.bigSmoke.emitter as Vector3).copyFrom(p);
     this.bigSmoke.manualEmitCount = Math.max(0, this.bigSmoke.manualEmitCount) + Math.round(Math.min(60, 8 + strength * 2));
-    this.sparkAt(p, Math.round(Math.min(120, 20 + strength * 4)), vel.scale(0.3));
+    this.sparkAt(p, Math.round(Math.min(90, 14 + strength * 3)), vel.scale(0.5));
     const nDeb = Math.min(this.shards.length, Math.round(strength * 0.8));
     let k = 0;
     for (const s of this.shards) {
