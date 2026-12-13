@@ -1,0 +1,24 @@
+import { Engine, Scene, ArcRotateCamera, Vector3, Texture, MeshBuilder, PBRMaterial, Color3 } from '@babylonjs/core';
+import { skyHdrUrl } from './skyUrl';
+import { buildCar, triangleCount } from './carModel';
+import { createEnv } from './env';
+const canvas = document.getElementById('c') as HTMLCanvasElement;
+const engine = new Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
+const scene = new Scene(engine);
+const params = new URLSearchParams(location.search);
+const cam = new ArcRotateCamera('cam', parseFloat(params.get('a') ?? '-2.2'), parseFloat(params.get('b') ?? '1.25'), parseFloat(params.get('r') ?? '8'), new Vector3(0, 0.45, 0.2), scene);
+cam.fov = 0.6;
+(async () => {
+  const env = await createEnv(scene, 'high', await skyHdrUrl());
+  env.setCameras([cam]);
+  const t = (u: string) => new Texture(u, scene);
+  const car = buildCar(scene, { carbonAlb: t('./tex/carbon_albedo.jpg'), carbonNrm: t('./tex/carbon_normal.jpg') });
+  for (const m of car.allMeshes) env.addCaster(m);
+  const g = MeshBuilder.CreateGround('g', { width: 60, height: 60 }, scene);
+  const gm = new PBRMaterial('gm', scene); gm.albedoTexture = t('./tex/asphalt_albedo.jpg'); (gm.albedoTexture as Texture).uScale = (gm.albedoTexture as Texture).vScale = 8;
+  gm.bumpTexture = t('./tex/asphalt_normal.jpg'); (gm.bumpTexture as Texture).uScale = (gm.bumpTexture as Texture).vScale = 8; gm.metallic = 0; gm.roughness = 0.8;
+  g.material = gm; g.receiveShadows = true;
+  (window as any).__tris = triangleCount(car.allMeshes);
+  scene.executeWhenReady(() => { setTimeout(() => { (window as any).__ready = true; }, 1500); });
+  engine.runRenderLoop(() => scene.render());
+})();

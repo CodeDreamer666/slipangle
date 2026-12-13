@@ -1,0 +1,490 @@
+// Open-wheel car physics: Havok rigid body chassis + raycast suspension + simplified Pacejka tyres,
+// aero downforce/drag, 1000 hp engine with 8-speed gearbox, driving aids, and part detachment on impact.
+import {
+  Scene, Vector3, Quaternion, Matrix, PhysicsBody, PhysicsMotionType, PhysicsShapeBox, PhysicsShapeContainer,
+  PhysicsShapeCylinder, PhysicsRaycastResult, PhysicsEngine, TransformNode, Mesh, IPhysicsCollisionEvent, PhysicsShape,
+} from '@babylonjs/core';
+import { CarVisual, CAR } from './carModel';
+import { Track, Surface } from './track';
+
+export const MASK = { CAR: 1, PARTS: 2, WALL: 4, PROPS: 8, GROUND: 16 };
+
+export interface Inputs { throttle: number; brake: number; steer: number; noReverse?: boolean; }
+export interface Aids { steering: boolean; abs: boolean; tc: boolean; }
+
+const RHO = 1.225;
+const MASS = 800;
+const P_MAX = 746000;           // 1000 hp
+const RATIOS = [14.5, 11.3, 9.3, 8.0, 6.95, 6.1, 5.45, 4.88];
+const REV_LIMIT = 12400;
+const CLA = 4.6, CDA = 1.30, FRONT_AERO = 0.44;
+const MU0 = 1.75, ALPHA_P = 0.095, KAPPA_P = 0.10;
+const MF_B = 1.10, MF_C = 1.85, MF_E = 0.15;
+const L_REST = 0.12;
+const SURF_MU: Record<Surface, number> = { road: 1, kerb: 0.94, grass: 0.58, gravel: 0.42 };
+const SURF_DRAG: Record<Surface, number> = { road: 0, kerb: 0, grass: 250, gravel: 1700 };
+
+function mf(s: number) { const bs = MF_B * s; return Math.sin(MF_C * Math.atan(bs - MF_E * (bs - Math.atan(bs)))); }
+
+export interface Wheel {
+  front: boolean; left: boolean;
+  hard: Vector3;          // local hardpoint (top of suspension travel)
+  R: number; W: number; I: number;
+  k: number; c: number;
+  omega: number; angle: number;
+  comp: number; prevComp: number; load: number;
+  contact: boolean; surface: Surface; hint: number;
+  slipA: number; slipK: number; fx: number; fy: number;
+  brakeScale: number;
+  attached: boolean;
+  contactPoint: Vector3; contactNormal: Vector3;
+  kerbPhase: number;
+}
+
+type PartKey = 'mono' | 'engine' | 'pods' | 'floor' | 'hoop' | 'nose' | 'frontWing' | 'rearWing' | 'wFR' | 'wFL' | 'wRR' | 'wRL';
+
+export interface ImpactInfo { speed: number; g: number; point: Vector3; ground: boolean; dv: number; otherName: string; }
+
+export class Vehicle {
+  body: PhysicsBody;
+  wheels: Wheel[] = [];
+  gear = 1; rpm = 4000; shiftTimer = 0; reverse = false;
+  steer = 0; steerInput = 0;
+  tcCut = 1; tcActive = false; absActive = false;
+  speed = 0; fwdSpeed = 0;
+  gLong = 0; gLat = 0; gNow = 0;
+  aeroF = 1; aeroR = 1; dragMul = 1; airTime = 0;
+  detached = new Set<PartKey>();
+  looseBodies: { body: PhysicsBody; node: TransformNode; key: PartKey }[] = [];
+  onImpact: ((e: ImpactInfo) => void) | null = null;
+  onDetach: ((key: string, node: TransformNode) => void) | null = null;
+  onScrape: ((p: Vector3, intensity: number) => void) | null = null;
+  scrapeLevel = 0;
+  private velHist: Vector3[] = [];
+  private shapes: { key: PartKey; shape: PhysicsShape; pos: Vector3; ext: Vector3 }[] = [];
+  private ray = new PhysicsRaycastResult();
+  private tmp = { m: new Matrix(), q: new Quaternion() };
+  private lastImpactT = -1;
+  time = 0;
+  frozen = false;
+  revHold = 0;
+  dbgNoLat = false;
+  private orig = new Map<TransformNode, { parent: TransformNode | null; pos: Vector3; rot: Vector3; quat: Quaternion | null }>();
+
+  constructor(public scene: Scene, public vis: CarVisual, public track: Track, public aids: Aids) {
+    const root = vis.root;
+    root.rotationQuaternion = Quaternion.Identity();
+    for (const n of [vis.nose, vis.frontWing, vis.rearWing, ...vis.wheels.map(w => w.pivot)] as TransformNode[])
+      this.orig.set(n, { parent: n.parent as TransformNode | null, pos: n.position.clone(), rot: n.rotation.clone(), quat: n.rotationQuaternion?.clone() ?? null });
+    this.body = new PhysicsBody(root, PhysicsMotionType.DYNAMIC, false, scene);
+    const defs: [PartKey, Vector3, Vector3][] = [
+      ['mono', new Vector3(0, 0.47, 0.2), new Vector3(0.8, 0.46, 2.2)],
+      ['engine', new Vector3(0, 0.45, -1.6), new Vector3(0.62, 0.48, 1.4)],
+      ['pods', new Vector3(0, 0.33, -0.45), new Vector3(1.52, 0.38, 1.9)],
+      ['floor', new Vector3(0, 0.095, -0.35), new Vector3(1.5, 0.07, 3.2)],
+      ['hoop', new Vector3(0, 0.9, -0.75), new Vector3(0.3, 0.38, 0.7)],
+      ['nose', new Vector3(0, 0.36, 2.25), new Vector3(0.42, 0.28, 1.6)],
+      ['frontWing', new Vector3(0, 0.2, 2.86), new Vector3(1.95, 0.24, 0.6)],
+      ['rearWing', new Vector3(0, 0.74, -2.45), new Vector3(1.04, 0.66, 0.62)],
+    ];
+    for (const [key, pos, ext] of defs) this.shapes.push({ key, shape: this.makeBox(pos, ext, key), pos, ext });
+    // wheels
+    vis.wheels.forEach((wv, i) => {
+      const W = wv.front ? CAR.frontW : CAR.rearW;
+      const x = (wv.front ? CAR.frontX : CAR.rearX) * (wv.left ? -1 : 1);
+      const z = wv.front ? CAR.frontZ : CAR.rearZ;
+      const staticComp = 0.016;
+      this.wheels.push({
+        front: wv.front, left: wv.left, hard: new Vector3(x, CAR.wheelY + L_REST - staticComp, z),
+        R: CAR.wheelR, W, I: 1.3, k: wv.front ? 115000 : 135000, c: wv.front ? 5200 : 6000,
+        omega: 0, angle: 0, comp: staticComp, prevComp: staticComp, load: 0, contact: false, surface: 'road', hint: 0,
+        slipA: 0, slipK: 0, fx: 0, fy: 0, brakeScale: 1, attached: true, contactPoint: new Vector3(), contactNormal: new Vector3(0, 1, 0), kerbPhase: 0,
+      });
+      const key = (['wFR', 'wFL', 'wRR', 'wRL'] as PartKey[])[i];
+      // kept clear of the ground (bottom 0.16 m up) in case a container child filter is not honoured
+      const pos = new Vector3(x, CAR.wheelY + 0.09, z);
+      const ext = new Vector3(W + 0.02, 0.5, 0.66);
+      // attached wheels collide with walls and props only; the ground is handled by the suspension rays
+      this.shapes.push({ key, shape: this.makeBox(pos, ext, key, MASK.WALL | MASK.PROPS | MASK.PARTS), pos, ext });
+    });
+    this.rebuildShape();
+    this.body.setCollisionCallbackEnabled(true);
+    this.body.getCollisionObservable().add(e => this.onCollision(e));
+  }
+
+  private makeBox(pos: Vector3, ext: Vector3, key: string, collide = MASK.WALL | MASK.PROPS | MASK.PARTS | MASK.GROUND): PhysicsShape {
+    const s = new PhysicsShapeBox(Vector3.Zero(), Quaternion.Identity(), ext, this.scene);
+    s.material = { friction: key === 'floor' ? 0.32 : 0.45, restitution: 0.12 };
+    s.filterMembershipMask = MASK.CAR; s.filterCollideMask = collide;
+    return s;
+  }
+
+  private rebuildShape() {
+    const c = new PhysicsShapeContainer(this.scene);
+    for (const s of this.shapes) if (!this.detached.has(s.key)) c.addChild(s.shape, s.pos, Quaternion.Identity());
+    c.filterMembershipMask = MASK.CAR;
+    const old = this.body.shape;
+    const lv = this.body.getLinearVelocity(), av = this.body.getAngularVelocity();
+    this.body.shape = c;
+    const lost = (this.detached.has('frontWing') ? 8 : 0) + (this.detached.has('rearWing') ? 7 : 0) + (this.detached.has('nose') ? 10 : 0) +
+      ['wFR', 'wFL', 'wRR', 'wRL'].filter(k => this.detached.has(k as PartKey)).length * 14;
+    // Havok stores inertia per unit of mass, so divide the real values (kg·m²) by the mass.
+    const m = MASS - lost;
+    this.body.setMassProperties({ mass: m, centerOfMass: new Vector3(0, 0.30, -0.15), inertia: new Vector3(1250 / m, 1400 / m, 240 / m), inertiaOrientation: Quaternion.Identity() });
+    this.body.setLinearVelocity(lv); this.body.setAngularVelocity(av);
+    if (old && old !== c) (old as PhysicsShapeContainer).dispose?.();
+    this.body.setLinearDamping(0.0); this.body.setAngularDamping(0.03);
+  }
+
+  reset(pos: Vector3, heading: number, speed = 0) {
+    for (const l of this.looseBodies) l.body.dispose();
+    this.looseBodies = [];
+    this.restoreParts();
+    this.detached.clear();
+    this.aeroF = this.aeroR = this.dragMul = 1; this.airTime = 0;
+    const root = this.vis.root;
+    root.position.copyFrom(pos);
+    root.rotationQuaternion = Quaternion.FromEulerAngles(0, heading, 0);
+    this.body.disablePreStep = false;
+    this.rebuildShape();
+    // teleport the Havok body right away so the first step does not start from the old pose
+    root.computeWorldMatrix(true);
+    (this.scene.getPhysicsEngine() as any)?.getPhysicsPlugin?.()?.setPhysicsBodyTransformation?.(this.body, root);
+    const fwd = new Vector3(Math.sin(heading), 0, Math.cos(heading));
+    this.body.setLinearVelocity(fwd.scale(speed));
+    this.body.setAngularVelocity(Vector3.Zero());
+    for (const w of this.wheels) { w.omega = speed / w.R; w.attached = true; w.comp = 0.016; w.brakeScale = 1; }
+    this.gear = speed > 0 ? this.gearFor(speed) : 1; this.reverse = false; this.steer = 0;
+    this.velHist = [];
+    this.lastImpactT = -1;
+    this.scene.onAfterPhysicsObservable.addOnce(() => { this.body.disablePreStep = true; });
+  }
+
+  /** Put every part back on the car with its original local transform. */
+  restoreParts() {
+    for (const [n, o] of this.orig) {
+      n.parent = o.parent;
+      n.position.copyFrom(o.pos);
+      if (o.quat) n.rotationQuaternion = o.quat.clone(); else { n.rotationQuaternion = null; n.rotation.copyFrom(o.rot); }
+    }
+    for (const w of this.vis.wheels) for (const a of w.arms) a.setEnabled(true);
+  }
+
+  private gearFor(v: number) {
+    for (let g = 1; g <= 8; g++) { const rpm = (v / CAR.wheelR) * RATIOS[g - 1] * 60 / (2 * Math.PI); if (rpm < 11200) return g; }
+    return 8;
+  }
+
+  /** Called before each fixed physics substep. */
+  preStep(dt: number, inp: Inputs) {
+    this.time += dt;
+    const body = this.body; const root = this.vis.root;
+    root.computeWorldMatrix(true);
+    const M = root.getWorldMatrix();
+    const up = Vector3.TransformNormal(Vector3.Up(), M).normalize();
+    const fwd = Vector3.TransformNormal(Vector3.Forward(), M).normalize();
+    const right = Vector3.TransformNormal(Vector3.Right(), M).normalize();
+    const v = body.getLinearVelocity();
+    const w = body.getAngularVelocity();
+    const com = Vector3.TransformCoordinates(new Vector3(0, 0.30, -0.15), M);
+    this.speed = v.length();
+    this.fwdSpeed = Vector3.Dot(v, fwd);
+    const pe = this.scene.getPhysicsEngine() as any;
+
+    // ---------------- input processing & aids ----------------
+    let throttle = inp.throttle, brake = inp.brake;
+    if (this.reverse) { const t = throttle; throttle = brake; brake = t; if (inp.throttle > 0.1 && Math.abs(this.fwdSpeed) < 1) this.reverse = false; }
+    else if (!inp.noReverse && inp.brake > 0.5 && inp.throttle < 0.1 && Math.abs(this.fwdSpeed) < 0.6) { this.revHold += dt; if (this.revHold > 0.35) this.reverse = true; }
+    else this.revHold = 0;
+    const vAbs = Math.max(0, this.fwdSpeed);
+    const maxSteer = 0.34 / (1 + vAbs * 0.045) + 0.035;
+    let target = inp.steer * maxSteer;
+    if (this.aids.steering) {
+      // keep front slip near its peak, and add a little counter-steer when the rear steps out
+      const vr = Vector3.Dot(v, right);
+      const yawRate = Vector3.Dot(w, up);
+      const vFrontLat = vr + yawRate * CAR.frontZ;
+      const beta = Math.atan2(vFrontLat, Math.max(5, vAbs));
+      target = Math.max(beta - ALPHA_P * 1.15, Math.min(beta + ALPHA_P * 1.15, target));
+      const vRearLat = vr + yawRate * CAR.rearZ;
+      const rearSlip = Math.atan2(vRearLat, Math.max(5, vAbs));
+      if (Math.abs(rearSlip) > ALPHA_P * 0.9 && vAbs > 8) target += Math.max(-0.25, Math.min(0.25, rearSlip * 0.8));
+      target = Math.max(-0.42, Math.min(0.42, target));
+    }
+    const rate = 4.5 * dt;
+    this.steer += Math.max(-rate, Math.min(rate, target - this.steer));
+
+    // ---------------- engine & gearbox ----------------
+    const rearOmega = (this.wheels[2].omega + this.wheels[3].omega) / 2;
+    const ratio = this.reverse ? 12 : RATIOS[this.gear - 1];
+    let engOmega = Math.abs(rearOmega) * ratio;
+    const idle = 4000 * 2 * Math.PI / 60;
+    const clutchSlip = engOmega < idle * 1.6;
+    if (clutchSlip) engOmega = idle * 1.6 + throttle * idle * 0.6;
+    this.rpm = engOmega * 60 / (2 * Math.PI);
+    this.shiftTimer = Math.max(0, this.shiftTimer - dt);
+    if (!this.reverse && this.shiftTimer <= 0) {
+      const spinning = Math.abs(rearOmega) * CAR.wheelR > Math.abs(this.speed) * 1.25 + 3;
+      if (this.rpm > 12050 && this.gear < 8 && !spinning) { this.gear++; this.shiftTimer = 0.06; }
+      else if (this.gear > 1 && this.rpm < 7400 && !clutchSlip) { this.gear--; this.shiftTimer = 0.05; }
+    }
+    let tEng = Math.min(640, P_MAX / Math.max(engOmega, 400));
+    if (this.rpm > REV_LIMIT) tEng = 0;
+    let driveT = tEng * throttle * ratio * 0.93;
+    if (this.shiftTimer > 0) driveT *= 0.15;
+    if (throttle < 0.05 && !clutchSlip) driveT = -0.08 * 640 * ratio * Math.min(1, this.rpm / 9000);
+    if (this.reverse) driveT = -Math.abs(driveT) * (throttle > 0.05 ? 1 : 0) * 0.22;
+    // traction control (limits rear wheelspin)
+    if (this.aids.tc && throttle > 0.05) {
+      const k = Math.max(this.wheels[2].slipK, this.wheels[3].slipK);
+      if (k > KAPPA_P * 0.9) this.tcCut = Math.max(0.15, this.tcCut - dt * 9); else this.tcCut = Math.min(1, this.tcCut + dt * 4);
+      this.tcActive = this.tcCut < 0.95;
+      driveT *= this.tcCut;
+    } else { this.tcCut = 1; this.tcActive = false; }
+
+    // ---------------- aero ----------------
+    const vAir = Math.max(0, this.fwdSpeed);
+    const q = 0.5 * RHO * vAir * vAir;
+    // downforce needs the car upright and near the ground; a tumbling or flying car gets almost none
+    const upright = Math.max(0, up.y);
+    const aeroScale = upright * upright * (this.airTime > 0.08 ? 0.12 : 1);
+    const dfF = q * CLA * FRONT_AERO * this.aeroF * aeroScale, dfR = q * CLA * (1 - FRONT_AERO) * this.aeroR * aeroScale;
+    const pF = Vector3.TransformCoordinates(new Vector3(0, 0.3, CAR.frontZ), M);
+    const pR = Vector3.TransformCoordinates(new Vector3(0, 0.3, CAR.rearZ), M);
+    body.applyImpulse(up.scale(-dfF * dt), pF);
+    body.applyImpulse(up.scale(-dfR * dt), pR);
+    const sp = this.speed;
+    if (sp > 0.1) body.applyImpulse(v.scale(-0.5 * RHO * CDA * this.dragMul * sp * dt), com);
+
+    // ---------------- wheels ----------------
+    this.absActive = false;
+    let anyContact = false;
+    for (const wh of this.wheels) {
+      if (!wh.attached) continue;
+      const hard = Vector3.TransformCoordinates(wh.hard, M);
+      const rayLen = L_REST + wh.R;
+      const to = hard.add(up.scale(-rayLen));
+      pe.raycastToRef(hard, to, this.ray, { collideWith: MASK.GROUND });
+      wh.prevComp = wh.comp;
+      if (!this.ray.hasHit) { wh.contact = false; wh.comp = 0; wh.load = 0; this.spinFree(wh, dt, wh.front ? 0 : driveT / 2, brake); continue; }
+      const hitDist = Vector3.Distance(hard, this.ray.hitPointWorld);
+      // surface & kerb bumps
+      const qy = this.track.query(this.ray.hitPointWorld.x, this.ray.hitPointWorld.z, wh.hint);
+      wh.hint = qy.i; wh.surface = qy.surface;
+      let bump = 0;
+      if (qy.surface === 'kerb') { wh.kerbPhase += Math.abs(this.fwdSpeed) * dt; bump = 0.035 + 0.012 * Math.sin(wh.kerbPhase * Math.PI * 2 / 1.0); }
+      else if (qy.surface === 'gravel') bump = 0.004 * Math.sin(this.time * 90 + wh.hard.x * 10);
+      else if (qy.surface === 'grass') bump = 0.006 * Math.sin(this.time * 31 + wh.hard.z * 7);
+      wh.comp = Math.max(0, rayLen - hitDist + bump);
+      if (wh.comp <= 0) { wh.contact = false; wh.load = 0; this.spinFree(wh, dt, wh.front ? 0 : driveT / 2, brake); continue; }
+      wh.contact = true; anyContact = true;
+      const n = this.ray.hitNormalWorld.clone().normalize();
+      wh.contactNormal.copyFrom(n);
+      wh.contactPoint.copyFrom(this.ray.hitPointWorld);
+      const compVel = (wh.comp - wh.prevComp) / dt;
+      let Fz = wh.k * wh.comp + wh.c * compVel;
+      if (wh.comp > 0.085) Fz += (wh.comp - 0.085) * 900000; // bump stop
+      Fz = Math.max(0, Math.min(Fz, 60000));
+      wh.load = Fz;
+      // contact velocity
+      const cp = this.ray.hitPointWorld;
+      const r = cp.subtract(com);
+      const vc = v.add(Vector3.Cross(w, r));
+      // wheel heading
+      const st = wh.front ? this.steer : 0;
+      const cs = Math.cos(st), sn = Math.sin(st);
+      let wf = fwd.scale(cs).add(right.scale(sn));
+      wf = wf.subtract(n.scale(Vector3.Dot(wf, n))).normalize();
+      const wr = Vector3.Cross(n, wf).normalize();
+      const vLong = Vector3.Dot(vc, wf), vLat = Vector3.Dot(vc, wr);
+      const denom = Math.max(Math.abs(vLong), 3.0);
+      const tanA = vLat / denom;
+      wh.slipA = Math.atan(tanA);
+      let mu = MU0 * (1 - 0.10 * (Fz / 3000 - 1));
+      mu = Math.max(1.15, Math.min(1.95, mu)) * SURF_MU[wh.surface];
+      // brakes
+      const bMax = wh.front ? 4900 : 3500;
+      let bT = brake * bMax;
+      if (this.aids.abs) {
+        if (wh.slipK < -KAPPA_P * 1.05) wh.brakeScale = Math.max(0.15, wh.brakeScale - dt * 25); else wh.brakeScale = Math.min(1, wh.brakeScale + dt * 10);
+        if (wh.brakeScale < 0.95 && brake > 0.1) this.absActive = true;
+        bT *= wh.brakeScale;
+      }
+      const tD = wh.front ? 0 : driveT / 2;
+      // integrate wheel spin with inner substeps (stiff), averaging tyre forces
+      const N = 10, h = dt / N;
+      let sFx = 0, sFy = 0;
+      for (let it = 0; it < N; it++) {
+        const kappa = (wh.omega * wh.R - vLong) / denom;
+        const sx = kappa / KAPPA_P, sy = tanA / ALPHA_P;
+        const s = Math.hypot(sx, sy);
+        let fx = 0, fy = 0;
+        if (s > 1e-6) { const F = mu * Fz * mf(s); fx = F * sx / s; fy = -F * sy / s; }
+        // low-speed lateral damping (stops creeping when parked)
+        if (Math.abs(vLong) < 1.5) fy = Math.max(-mu * Fz, Math.min(mu * Fz, fy - vLat * 400));
+        let T = tD - fx * wh.R;
+        const om0 = wh.omega;
+        wh.omega += (T / wh.I) * h;
+        if (bT > 0) {
+          const dOm = (bT / wh.I) * h;
+          if (Math.abs(wh.omega) <= dOm) wh.omega = 0; else wh.omega -= Math.sign(wh.omega) * dOm;
+        }
+        if (om0 !== 0 && Math.sign(wh.omega) !== Math.sign(om0) && bT > 0) wh.omega = 0;
+        sFx += fx; sFy += fy;
+        wh.slipK = kappa;
+      }
+      const Fx = sFx / N, Fy = this.dbgNoLat ? 0 : sFy / N;
+      wh.fx = Fx; wh.fy = Fy;
+      // rolling / surface drag
+      const roll = (0.012 * Fz + SURF_DRAG[wh.surface]) * Math.sign(vLong) * Math.min(1, Math.abs(vLong));
+      const F = wf.scale(Fx - roll).add(wr.scale(Fy)).add(n.scale(Fz));
+      body.applyImpulse(F.scale(dt), cp);
+      wh.angle += wh.omega * dt;
+    }
+    // scraping detection (floor close to ground)
+    const plankY = Vector3.TransformCoordinates(new Vector3(0, 0.06, -0.3), M).y;
+    const minComp = Math.max(...this.wheels.map(x => x.attached ? x.comp : 0.2));
+    this.scrapeLevel = (plankY < 0.03 && sp > 15) || (minComp > 0.08 && sp > 15) ? Math.min(1, sp / 60) : 0;
+    if (this.scrapeLevel > 0 && this.onScrape) this.onScrape(Vector3.TransformCoordinates(new Vector3((Math.random() - 0.5) * 1.2, 0.02, -0.3 + (Math.random() - 0.5) * 2.5), M), this.scrapeLevel);
+    this.airTime = anyContact ? 0 : this.airTime + dt;
+  }
+
+  private spinFree(wh: Wheel, dt: number, T: number, brake: number) {
+    wh.omega += (T / (wh.I * 2)) * dt;
+    if (brake > 0) wh.omega *= Math.max(0, 1 - brake * dt * 30);
+    wh.omega *= 1 - dt * 0.3;
+    wh.omega = Math.max(-400, Math.min(400, wh.omega));
+    wh.angle += wh.omega * dt;
+    wh.slipK = 0; wh.slipA = 0; wh.fx = wh.fy = 0;
+  }
+
+  /** After each physics substep: G-force measurement (50 ms window = typical structural crush time). */
+  postStep(dt: number) {
+    const v = this.body.getLinearVelocity().clone();
+    this.velHist.push(v);
+    const win = Math.round(0.05 / dt);
+    if (this.velHist.length > win + 1) this.velHist.shift();
+    if (this.velHist.length > win) {
+      const a = v.subtract(this.velHist[0]).scale(1 / (win * dt));
+      a.y += 9.81; // accelerometer feels gravity
+      this.gNow = a.length() / 9.81;
+      const M = this.vis.root.getWorldMatrix();
+      const fwd = Vector3.TransformNormal(Vector3.Forward(), M).normalize();
+      const right = Vector3.TransformNormal(Vector3.Right(), M).normalize();
+      this.gLong = Vector3.Dot(a, fwd) / 9.81; this.gLat = Vector3.Dot(a, right) / 9.81;
+    }
+  }
+
+  private onCollision(e: IPhysicsCollisionEvent) {
+    const imp = e.impulse || 0;
+    if (!e.point || imp < 600) return;
+    const other = e.collidedAgainst;
+    const isGround = other && other.transformNode && other.transformNode.name === 'groundCol';
+    // local point on the car
+    const inv = this.vis.root.computeWorldMatrix(true).clone().invert();
+    const lp = Vector3.TransformCoordinates(e.point, inv);
+    const dv = imp / MASS; // m/s change from this contact
+    if (this.onImpact && dv > 1.5 && this.time - this.lastImpactT > 0.05) {
+      this.lastImpactT = this.time;
+      this.onImpact({ speed: this.speed, g: this.gNow, point: e.point.clone(), ground: !!isGround, dv, otherName: other?.transformNode?.name ?? '' });
+    }
+    // damage thresholds (velocity change from a single contact)
+    const candidates: [PartKey, number][] = [];
+    const near = (key: PartKey) => {
+      const s = this.shapes.find(x => x.key === key)!;
+      const d = lp.subtract(s.pos); const e2 = s.ext.scale(0.5);
+      const dx = Math.max(0, Math.abs(d.x) - e2.x), dy = Math.max(0, Math.abs(d.y) - e2.y), dz = Math.max(0, Math.abs(d.z) - e2.z);
+      return Math.hypot(dx, dy, dz);
+    };
+    const thr: Record<string, number> = { frontWing: 2.0, nose: 4.5, rearWing: 4.0, wFR: 4.0, wFL: 4.0, wRR: 4.8, wRL: 4.8 };
+    for (const key of Object.keys(thr) as PartKey[]) {
+      if (this.detached.has(key)) continue;
+      const d = near(key);
+      if (d < 0.35 && dv * (isGround ? 0.6 : 1) > thr[key]) candidates.push([key, d]);
+    }
+    // a really big hit shakes loose parts anywhere
+    if (dv > 8) for (const key of Object.keys(thr) as PartKey[]) if (!this.detached.has(key) && Math.random() < Math.min(0.6, (dv - 6) * 0.06)) candidates.push([key, 1]);
+    for (const [key] of candidates) this.detach(key, e.normal ?? Vector3.Up(), dv);
+  }
+
+  detach(key: PartKey, normal: Vector3, dv: number) {
+    if (this.detached.has(key)) return;
+    if (key === 'frontWing' && this.detached.has('nose')) return;
+    this.detached.add(key);
+    if (key === 'nose') this.detached.add('frontWing');
+    const vis = this.vis;
+    let node: TransformNode; let shape: PhysicsShape; let mass: number;
+    const wheelIdx = { wFR: 0, wFL: 1, wRR: 2, wRL: 3 } as Record<string, number>;
+    if (key in wheelIdx) {
+      const i = wheelIdx[key]; const wv = vis.wheels[i]; const wh = this.wheels[i];
+      wh.attached = false;
+      for (const a of wv.arms) a.setEnabled(false);
+      node = wv.pivot;
+      const h = wh.W / 2;
+      shape = new PhysicsShapeCylinder(new Vector3(-h, 0, 0), new Vector3(h, 0, 0), wh.R, this.scene);
+      mass = 14;
+      shape.material = { friction: 0.9, restitution: 0.35 };
+    } else {
+      const mesh: Mesh = key === 'nose' ? vis.nose : key === 'frontWing' ? vis.frontWing : vis.rearWing;
+      node = mesh;
+      const s = this.shapes.find(x => x.key === key)!;
+      let ext = s.ext.clone(); let pos = s.pos.clone();
+      if (key === 'nose' && !this.vis.frontWing.parent) { /* wing already gone */ }
+      else if (key === 'nose') { ext = new Vector3(1.95, 0.4, 2.0); pos = new Vector3(0, 0.3, 2.35); }
+      mass = key === 'nose' ? 16 : 8;
+      // shape centre relative to the mesh origin (meshes are modelled in car space, origin at car origin)
+      shape = new PhysicsShapeBox(pos, Quaternion.Identity(), ext.scale(0.9), this.scene);
+      shape.material = { friction: 0.5, restitution: 0.2 };
+    }
+    shape.filterMembershipMask = MASK.PARTS; shape.filterCollideMask = MASK.GROUND | MASK.WALL | MASK.PROPS | MASK.PARTS;
+    // keep world transform, detach from the car
+    // world matrices can be a frame old (physics runs before render), so refresh the chain first
+    this.vis.root.computeWorldMatrix(true);
+    if (node.parent && node.parent !== this.vis.root) (node.parent as TransformNode).computeWorldMatrix(true);
+    node.computeWorldMatrix(true);
+    const pointVel = this.pointVelocity(node.getAbsolutePosition());
+    // never faster than the car plus a little spin, whatever the numbers say
+    const carLV = this.body.getLinearVelocity();
+    const spinPart = pointVel.subtract(carLV);
+    if (spinPart.length() > 12) spinPart.normalize().scaleInPlace(12);
+    pointVel.copyFrom(carLV.add(spinPart));
+    node.setParent(null);
+    if (!node.rotationQuaternion) node.rotationQuaternion = Quaternion.FromEulerVector(node.rotation);
+    const b = new PhysicsBody(node, PhysicsMotionType.DYNAMIC, false, this.scene);
+    b.shape = shape;
+    const com = key in wheelIdx ? Vector3.Zero() : (shape as PhysicsShapeBox).getBoundingBox ? Vector3.Zero() : Vector3.Zero();
+    void com;
+    b.setMassProperties({ mass });
+    const kick = normal.scale(Math.min(8, dv * 0.35)).add(new Vector3((Math.random() - 0.5) * 3, 2 + Math.random() * 3, (Math.random() - 0.5) * 3));
+    b.setLinearVelocity(pointVel.add(kick));
+    b.setAngularVelocity(new Vector3((Math.random() - 0.5) * 25, (Math.random() - 0.5) * 25, (Math.random() - 0.5) * 25));
+    b.setAngularDamping(0.15); b.setLinearDamping(0.02);
+    this.looseBodies.push({ body: b, node, key });
+    // aero loss
+    if (key === 'frontWing' || key === 'nose') this.aeroF = 0.35;
+    if (key === 'rearWing') { this.aeroR = 0.55; this.dragMul = 0.8; }
+    this.rebuildShape();
+    this.onDetach?.(key, node);
+  }
+
+  pointVelocity(p: Vector3): Vector3 {
+    const com = Vector3.TransformCoordinates(new Vector3(0, 0.30, -0.15), this.vis.root.getWorldMatrix());
+    return this.body.getLinearVelocity().add(Vector3.Cross(this.body.getAngularVelocity(), p.subtract(com)));
+  }
+
+  /** Update visual wheels (suspension travel, steering, spin). */
+  syncVisuals() {
+    this.vis.wheels.forEach((wv, i) => {
+      const wh = this.wheels[i];
+      if (!wh.attached) return;
+      const len = Math.max(0, Math.min(L_REST, L_REST - wh.comp));
+      wv.pivot.position.y = wh.hard.y - len;
+      if (wh.front) wv.pivot.rotation.y = this.steer;
+      wv.spin.rotation.x = wv.left ? -wh.angle : wh.angle;
+    });
+  }
+
+  get partsLost(): number { return this.detached.size; }
+}
+
+export { Matrix, Mesh };

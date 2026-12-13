@@ -1,0 +1,22 @@
+{
+  "name": "slipangle",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/embed-hdr.mjs && vite",
+    "build": "node tools/embed-hdr.mjs && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "textures": "python3 tools/gentex.py public/tex"
+  },
+  "dependencies": {
+    "@babylonjs/core": "^9.39.0",
+    "@babylonjs/havok": "^1.3.14"
+  },
+  "devDependencies": {
+    "@puppeteer/browsers": "^3.3.2",
+    "playwright": "^1.66.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

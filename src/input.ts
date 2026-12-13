@@ -1,0 +1,58 @@
+// Keyboard (WASD + arrows) and Gamepad API input with smoothing for keyboard steering.
+export interface InputState { throttle: number; brake: number; steer: number; }
+
+export class Input {
+  private keys = new Set<string>();
+  private kbSteer = 0;
+  state: InputState = { throttle: 0, brake: 0, steer: 0 };
+  usingPad = false;
+  onPress: ((code: string) => void) | null = null;
+  private padPrev: boolean[] = [];
+
+  constructor() {
+    addEventListener('keydown', e => {
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+      if (!this.keys.has(e.code)) this.onPress?.(e.code);
+      this.keys.add(e.code); this.usingPad = false;
+    });
+    addEventListener('keyup', e => this.keys.delete(e.code));
+    addEventListener('blur', () => this.keys.clear());
+  }
+
+  private k(...codes: string[]) { return codes.some(c => this.keys.has(c)); }
+
+  update(dt: number, speedKmh: number) {
+    let thr = this.k('KeyW', 'ArrowUp') ? 1 : 0;
+    let brk = this.k('KeyS', 'ArrowDown', 'Space') ? 1 : 0;
+    const left = this.k('KeyA', 'ArrowLeft'), right = this.k('KeyD', 'ArrowRight');
+    const target = (right ? 1 : 0) - (left ? 1 : 0);
+    // keyboard steering ramps in, faster when returning to centre; slower at speed
+    const rate = (target === 0 || Math.sign(target) !== Math.sign(this.kbSteer) ? 6 : 3.2) / (1 + speedKmh / 260);
+    this.kbSteer += Math.max(-rate * dt, Math.min(rate * dt, target - this.kbSteer));
+    let steer = this.kbSteer;
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const p of pads) {
+      if (!p || !p.connected) continue;
+      const ax = p.axes[0] ?? 0;
+      const dz = 0.08;
+      const sx = Math.abs(ax) < dz ? 0 : Math.sign(ax) * ((Math.abs(ax) - dz) / (1 - dz));
+      const rt = p.buttons[7]?.value ?? 0, lt = p.buttons[6]?.value ?? 0;
+      const a = p.buttons[0]?.pressed ? 1 : 0, x = p.buttons[2]?.pressed ? 1 : 0;
+      if (Math.abs(sx) > 0.02 || rt > 0.02 || lt > 0.02 || a || x) this.usingPad = true;
+      if (this.usingPad) {
+        steer = Math.sign(sx) * Math.pow(Math.abs(sx), 1.6);
+        thr = Math.max(thr, rt, a); brk = Math.max(brk, lt, x);
+      }
+      // buttons: 3 (Y) = restart, 9 (Start) = pause
+      const map: Record<number, string> = { 3: 'KeyR', 9: 'Escape', 1: 'KeyC' };
+      for (const bi of Object.keys(map).map(Number)) {
+        const pr = !!p.buttons[bi]?.pressed;
+        if (pr && !this.padPrev[bi]) this.onPress?.(map[bi]);
+        this.padPrev[bi] = pr;
+      }
+      break;
+    }
+    this.state.throttle = thr; this.state.brake = brk; this.state.steer = Math.max(-1, Math.min(1, steer));
+  }
+  reset() { this.kbSteer = 0; this.keys.clear(); }
+}

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="claude:search" content="Slipangle is a browser open-wheel racing game. You drive timed laps on a made-up circuit or launch the car into walls, tyre barriers and ramps in a crash test. It has semi-realistic 3D graphics with a racing HUD, smoke, sparks and flying car parts." />
+<title>Slipangle — Open-Wheel Racing</title>
+<link rel="icon" href="data:," />
+<link rel="stylesheet" href="./src/style.css" />
+</head>
+<body>
+<canvas id="c" tabindex="0"></canvas>
+
+<!-- HUD -->
+<div id="hud" class="hidden">
+  <div id="hud-top">
+    <div class="hud-block" id="lapBox">
+      <div class="lbl" id="lapLbl">LAP</div><div class="val mono" id="lapTime">0:00.000</div>
+      <div class="row"><span class="lbl" id="bestLbl">BEST</span><span class="mono" id="bestTime">--:--.---</span></div>
+    </div>
+    <div class="hud-block" id="deltaBox"><div class="lbl">DELTA</div><div class="val mono" id="delta">+0.000</div></div>
+    <div id="msg"></div>
+  </div>
+  <svg id="minimap" viewBox="0 0 100 100"><path id="mmPath" d="" /><circle id="mmDot" r="2.6" cx="0" cy="0" /></svg>
+  <div id="hud-bottom">
+    <div id="aids"><span id="aidTC">TC</span><span id="aidABS">ABS</span><span id="aidST">STR</span></div>
+    <div id="dash">
+      <div id="rpmBar"><div id="rpmFill"></div><div id="rpmMarks"></div></div>
+      <div id="dashRow">
+        <div id="speedBox"><span class="mono" id="speed">0</span><span class="unit">KM/H</span></div>
+        <div id="gearBox"><span id="gear">N</span></div>
+        <div id="gBox"><div class="lbl">G</div><div class="mono" id="gval">0.0</div></div>
+      </div>
+    </div>
+  </div>
+  <div id="keysHint">W/S or ↑/↓ throttle &amp; brake · A/D steer · R restart · C camera · Esc menu</div>
+</div>
+
+<!-- Crash test HUD -->
+<div id="crashPanel" class="panel hidden">
+  <h2>Crash Test</h2>
+  <label class="field">Launch speed <span class="mono" id="spdLbl">220 km/h</span>
+    <input id="spd" type="range" min="60" max="340" step="10" value="220" /></label>
+  <div class="field">Target</div>
+  <div class="seg" id="obsSeg">
+    <button data-o="wall" class="on">Concrete wall</button>
+    <button data-o="tyres">Tyre barrier</button>
+    <button data-o="ramp">Ramp</button>
+  </div>
+  <button class="btn primary" id="launchBtn">Launch <span class="key">Enter</span></button>
+  <button class="btn ghost" id="crashBack">Back to menu</button>
+</div>
+<div id="crashResult" class="panel hidden">
+  <h2>Impact report</h2>
+  <div class="stats">
+    <div><div class="lbl">Impact speed</div><div class="big mono" id="resSpeed">0</div><div class="unit">km/h</div></div>
+    <div><div class="lbl">Peak G-force</div><div class="big mono" id="resG">0</div><div class="unit">g (50 ms)</div></div>
+    <div><div class="lbl">Parts lost</div><div class="big mono" id="resParts">0</div><div class="unit">of 7</div></div>
+  </div>
+  <div class="btnrow">
+    <button class="btn primary" id="replayBtn">Replay</button>
+    <button class="btn" id="againBtn">Again <span class="key">R</span></button>
+    <button class="btn ghost" id="setupBtn">Change setup</button>
+  </div>
+</div>
+<div id="lapResult" class="panel hidden small">
+  <div class="lbl" id="lapResTitle">LAP COMPLETE</div>
+  <div class="big mono" id="lapResTime">0:00.000</div>
+  <div id="lapResNote"></div>
+  <div class="hint">Keep driving for another lap, or press <span class="key">R</span> to restart</div>
+</div>
+
+<!-- Menu -->
+<div id="menu">
+  <div id="brand">
+    <div id="logo">SLIPANGLE</div>
+    <div id="tag">Open-wheel racing · Marrowdale Ring</div>
+  </div>
+  <div id="menuBtns">
+    <button class="btn primary big" id="ttBtn">Time Trial <span class="sub">One lap · beat your best</span></button>
+    <button class="btn big" id="ctBtn">Crash Test <span class="sub">Launch it at a wall</span></button>
+    <div class="btnrow">
+      <button class="btn ghost" id="setBtn">Settings</button>
+      <button class="btn ghost" id="credBtn">Credits</button>
+    </div>
+    <div id="bestLine"></div>
+  </div>
+  <div id="loading"><div id="loadBar"><div id="loadFill"></div></div><div id="loadTxt">Loading…</div></div>
+</div>
+
+<div id="settings" class="panel hidden">
+  <h2>Settings</h2>
+  <div class="field">Graphics</div>
+  <div class="seg" id="qSeg">
+    <button data-q="auto">Auto</button><button data-q="low">Low</button><button data-q="medium">Medium</button><button data-q="high">High</button>
+  </div>
+  <div class="note" id="qNote"></div>
+  <label class="toggle"><input type="checkbox" id="optSteer" /> Steering help</label>
+  <label class="toggle"><input type="checkbox" id="optBrake" /> Braking assist (ABS)</label>
+  <label class="toggle"><input type="checkbox" id="optTC" /> Traction control</label>
+  <label class="toggle"><input type="checkbox" id="optSound" /> Sound</label>
+  <button class="btn primary" id="setClose">Done</button>
+</div>
+
+<div id="credits" class="panel hidden wide">
+  <h2>Credits</h2>
+  <div id="creditsBody"></div>
+  <button class="btn primary" id="credClose">Close</button>
+</div>
+
+<div id="pause" class="panel hidden small">
+  <h2>Paused</h2>
+  <button class="btn primary" id="resumeBtn">Resume</button>
+  <button class="btn" id="restartBtn">Restart <span class="key">R</span></button>
+  <button class="btn ghost" id="pauseSet">Settings</button>
+  <button class="btn ghost" id="quitBtn">Main menu</button>
+</div>
+
+<div id="replayBadge" class="hidden">REPLAY</div>
+<script type="module" src="./src/main.ts"></script>
+<div id="fps"></div>
+</body>
+</html>
