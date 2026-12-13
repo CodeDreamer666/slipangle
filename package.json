@@ -7,7 +7,9 @@
     "dev": "node tools/embed-hdr.mjs && vite",
     "build": "node tools/embed-hdr.mjs && tsc --noEmit && vite build",
     "preview": "vite preview",
-    "textures": "python3 tools/gentex.py public/tex"
+    "textures": "python3 tools/gentex.py public/tex",
+    "handling": "rolldown tools/handling-test.ts --platform node --format esm --file .handling-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .handling-test.mjs",
+    "lap": "rolldown tools/lap-test.ts --platform node --format esm --file .lap-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .lap-test.mjs"
   },
   "dependencies": {
     "@babylonjs/core": "^9.39.0",

@@ -19,6 +19,9 @@ const RATIOS = [14.5, 11.3, 9.3, 8.0, 6.95, 6.1, 5.45, 4.88];
 const REV_LIMIT = 12400;
 const CLA = 4.6, CDA = 1.30, FRONT_AERO = 0.44;
 const MU0 = 1.75, ALPHA_P = 0.095, KAPPA_P = 0.10;
+// rear tyres are much wider than the fronts on an F1 car (405 vs 305 mm): a bit more grip and a stiffer slip curve.
+// Without this the car is neutral-to-oversteer, so a full keyboard steer input made the rear step out and the car snaked.
+const REAR_MU = 1.08, ALPHA_PR = 0.085;
 const MF_B = 1.10, MF_C = 1.85, MF_E = 0.15;
 const L_REST = 0.12;
 const SURF_MU: Record<Surface, number> = { road: 1, kerb: 0.94, grass: 0.58, gravel: 0.42 };
@@ -50,7 +53,7 @@ export class Vehicle {
   wheels: Wheel[] = [];
   gear = 1; rpm = 4000; shiftTimer = 0; reverse = false;
   steer = 0; steerInput = 0;
-  tcCut = 1; tcActive = false; absActive = false;
+  tcActive = false; absActive = false;
   speed = 0; fwdSpeed = 0;
   gLong = 0; gLat = 0; gNow = 0;
   aeroF = 1; aeroR = 1; dragMul = 1; airTime = 0;
@@ -200,15 +203,23 @@ export class Vehicle {
     const maxSteer = 0.34 / (1 + vAbs * 0.045) + 0.035;
     let target = inp.steer * maxSteer;
     if (this.aids.steering) {
-      // keep front slip near its peak, and add a little counter-steer when the rear steps out
+      // Steering help works like a driver's hands: the key asks for a turn rate, and the wheel is set to get it.
+      // Feed-forward gives the turn at once; feedback on the real yaw rate catches the rear before it steps out,
+      // so a full keyboard press no longer makes the car snake (the old help kept steering the front wheels straight).
       const vr = Vector3.Dot(v, right);
       const yawRate = Vector3.Dot(w, up);
+      const L = CAR.frontZ - CAR.rearZ;
+      const vC = Math.max(4, vAbs);
+      const aMax = 1.05 * MU0 * (9.81 + 0.6 * vAbs * vAbs * CLA / MASS) * (brake > 0.3 ? 0.9 : 1);
+      const rDes = inp.steer * Math.min(maxSteer * vC / L, aMax / vC);
+      const blend = Math.min(1, Math.max(0, (vAbs - 6) / 8)); // full effect above about 50 km/h
+      const ff = rDes * L / vC;
+      const fb = 0.15 * (rDes - yawRate);
+      target = target + blend * (ff + fb - target);
+      // never ask the front tyres for more slip than their peak
       const vFrontLat = vr + yawRate * CAR.frontZ;
       const beta = Math.atan2(vFrontLat, Math.max(5, vAbs));
       target = Math.max(beta - ALPHA_P * 1.15, Math.min(beta + ALPHA_P * 1.15, target));
-      const vRearLat = vr + yawRate * CAR.rearZ;
-      const rearSlip = Math.atan2(vRearLat, Math.max(5, vAbs));
-      if (Math.abs(rearSlip) > ALPHA_P * 0.9 && vAbs > 8) target += Math.max(-0.25, Math.min(0.25, rearSlip * 0.8));
       target = Math.max(-0.42, Math.min(0.42, target));
     }
     const rate = 7 * dt; // front wheels turn quickly so key presses show at once
@@ -226,7 +237,9 @@ export class Vehicle {
     if (!this.reverse && this.shiftTimer <= 0) {
       const spinning = Math.abs(rearOmega) * CAR.wheelR > Math.abs(this.speed) * 1.25 + 3;
       if (this.rpm > 12050 && this.gear < 8 && !spinning) { this.gear++; this.shiftTimer = 0.06; }
-      else if (this.gear > 1 && this.rpm < 7400 && !clutchSlip) { this.gear--; this.shiftTimer = 0.05; }
+      // downshift on road speed, not wheel speed: a wheel that locks for a moment under braking used to drop the
+      // gearbox straight to 1st, and the engine braking from 1st at speed then locked the rear wheels again
+      else if (this.gear > 1 && Math.max(Math.abs(rearOmega), Math.abs(this.fwdSpeed) / CAR.wheelR) * RATIOS[this.gear - 1] * 60 / (2 * Math.PI) < 7400 && !clutchSlip) { this.gear--; this.shiftTimer = 0.05; }
     }
     let tEng = Math.min(640, P_MAX / Math.max(engOmega, 400));
     if (this.rpm > REV_LIMIT) tEng = 0;
@@ -234,13 +247,10 @@ export class Vehicle {
     if (this.shiftTimer > 0) driveT *= 0.15;
     if (throttle < 0.05 && !clutchSlip) driveT = -0.08 * 640 * ratio * Math.min(1, this.rpm / 9000);
     if (this.reverse) driveT = -Math.abs(driveT) * (throttle > 0.05 ? 1 : 0) * 0.22;
-    // traction control (limits rear wheelspin)
-    if (this.aids.tc && throttle > 0.05) {
-      const k = Math.max(this.wheels[2].slipK, this.wheels[3].slipK);
-      if (k > KAPPA_P * 0.9) this.tcCut = Math.max(0.15, this.tcCut - dt * 9); else this.tcCut = Math.min(1, this.tcCut + dt * 4);
-      this.tcActive = this.tcCut < 0.95;
-      driveT *= this.tcCut;
-    } else { this.tcCut = 1; this.tcActive = false; }
+    // traction control works inside the fast wheel loop below (like ABS): it holds rear wheelspin just under the
+    // tyre's peak, less when the tyre is also holding the car sideways. (The old one cut power in big steps and only
+    // looked at forward spin, so launches were slow and W+A out of a slow corner could still spin the car.)
+    this.tcActive = false;
 
     // ---------------- aero ----------------
     const vAir = Math.max(0, this.fwdSpeed);
@@ -301,38 +311,49 @@ export class Vehicle {
       const tanA = vLat / denom;
       wh.slipA = Math.atan(tanA);
       let mu = MU0 * (1 - 0.10 * (Fz / 3000 - 1));
-      mu = Math.max(1.15, Math.min(1.95, mu)) * SURF_MU[wh.surface];
+      mu = Math.max(1.15, Math.min(1.95, mu)) * SURF_MU[wh.surface] * (wh.front ? 1 : REAR_MU);
+      const aP = wh.front ? ALPHA_P : ALPHA_PR;
       // brakes
       const bMax = wh.front ? 4900 : 3500;
       let bT = brake * bMax;
-      if (this.aids.abs) {
-        if (wh.slipK < -KAPPA_P * 1.05) wh.brakeScale = Math.max(0.15, wh.brakeScale - dt * 25); else wh.brakeScale = Math.min(1, wh.brakeScale + dt * 10);
-        if (wh.brakeScale < 0.95 && brake > 0.1) this.absActive = true;
-        bT *= wh.brakeScale;
-      }
+      // ABS works inside the fast wheel loop below (about 1200 times a second). It holds each wheel's braking slip
+      // just under the tyre's peak, and lower when the tyre is also needed for cornering, so the car still turns
+      // while braking. (The old ABS let the wheels lock and release about ten times a second; locked front wheels
+      // have no sideways grip, so S+A went straight.)
+      const abs = this.aids.abs && bT > 0;
+      const syRaw = Math.abs(tanA) / (wh.front ? ALPHA_P : ALPHA_PR), syA = Math.min(1, syRaw);
+      const kTarget = KAPPA_P * 0.95 * Math.sqrt(Math.max(0.12, 1 - syA * syA));
+      let absCut = 0;
+      const tc = this.aids.tc && !wh.front && throttle > 0.05 && !this.reverse;
       const tD = wh.front ? 0 : driveT / 2;
       // integrate wheel spin with inner substeps (stiff), averaging tyre forces
       const N = 10, h = dt / N;
       let sFx = 0, sFy = 0;
       for (let it = 0; it < N; it++) {
         const kappa = (wh.omega * wh.R - vLong) / denom;
-        const sx = kappa / KAPPA_P, sy = tanA / ALPHA_P;
+        const sx = kappa / KAPPA_P, sy = tanA / aP;
         const s = Math.hypot(sx, sy);
         let fx = 0, fy = 0;
         if (s > 1e-6) { const F = mu * Fz * mf(s); fx = F * sx / s; fy = -F * sy / s; }
         // low-speed lateral damping (stops creeping when parked)
         if (Math.abs(vLong) < 1.5) fy = Math.max(-mu * Fz, Math.min(mu * Fz, fy - vLat * 400));
-        let T = tD - fx * wh.R;
+        let tDi = tD;
+        if (tc && tD > 0 && syRaw > 1.1) { tDi = 0; this.tcActive = true; } // rear sliding sideways: no power until it grips
+        else if (tc && tD > 0 && kappa > kTarget) { tDi = Math.min(tD, Math.max(0, fx * wh.R)); this.tcActive = true; }
+        let T = tDi - fx * wh.R;
         const om0 = wh.omega;
         wh.omega += (T / wh.I) * h;
-        if (bT > 0) {
-          const dOm = (bT / wh.I) * h;
+        let bTi = bT;
+        if (abs && kappa < -kTarget) { bTi = 0; absCut++; }
+        if (bTi > 0) {
+          const dOm = (bTi / wh.I) * h;
           if (Math.abs(wh.omega) <= dOm) wh.omega = 0; else wh.omega -= Math.sign(wh.omega) * dOm;
         }
-        if (om0 !== 0 && Math.sign(wh.omega) !== Math.sign(om0) && bT > 0) wh.omega = 0;
+        if (om0 !== 0 && Math.sign(wh.omega) !== Math.sign(om0) && bTi > 0) wh.omega = 0;
         sFx += fx; sFy += fy;
         wh.slipK = kappa;
       }
+      if (absCut > 0 && brake > 0.1) this.absActive = true;
       const Fx = sFx / N, Fy = this.dbgNoLat ? 0 : sFy / N;
       wh.fx = Fx; wh.fy = Fy;
       // rolling / surface drag

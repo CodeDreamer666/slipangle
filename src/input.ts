@@ -30,6 +30,8 @@ export class Input {
     // and returns to centre even faster
     const rate = (target === 0 || Math.sign(target) !== Math.sign(this.kbSteer) ? 20 : 14) / (1 + speedKmh / 600);
     this.kbSteer += Math.max(-rate * dt, Math.min(rate * dt, target - this.kbSteer));
+    // on the keyboard the brake wins: holding W and S together brakes cleanly instead of fighting the engine
+    if (brk && thr) thr = 0;
     let steer = this.kbSteer;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (const p of pads) {
