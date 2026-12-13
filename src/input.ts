@@ -26,8 +26,9 @@ export class Input {
     let brk = this.k('KeyS', 'ArrowDown', 'Space') ? 1 : 0;
     const left = this.k('KeyA', 'ArrowLeft'), right = this.k('KeyD', 'ArrowRight');
     const target = (right ? 1 : 0) - (left ? 1 : 0);
-    // keyboard steering ramps in, faster when returning to centre; slower at speed
-    const rate = (target === 0 || Math.sign(target) !== Math.sign(this.kbSteer) ? 6 : 3.2) / (1 + speedKmh / 260);
+    // keyboard steering reaches full lock in under 0.1 s (a little gentler at high speed so it stays drivable),
+    // and returns to centre even faster
+    const rate = (target === 0 || Math.sign(target) !== Math.sign(this.kbSteer) ? 20 : 14) / (1 + speedKmh / 600);
     this.kbSteer += Math.max(-rate * dt, Math.min(rate * dt, target - this.kbSteer));
     let steer = this.kbSteer;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];

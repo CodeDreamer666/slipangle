@@ -110,7 +110,7 @@ class Game {
   crashD = 430; crashT = 0; impactKmh = 0; peakG = 0; impacted = false; settleT = 0; obsPos = new Vector3(); obsHeading = 0;
   rec: { t: number; tr: Float32Array }[] = []; recNodes: TransformNode[] = []; replayT = 0;
   stackRubber: PBRMaterial;
-  camMode: 'chase' | 'tcam' | 'far' | 'tv' = 'chase';
+  camMode: 'cockpit' | 'chase' | 'tcam' | 'far' | 'tv' = settings.camera;
   fpsHist: number[] = []; fpsTick = 0; showFps = params.has('fps');
   private msgTimer = 0;
   private lastShake = 0;
@@ -118,6 +118,7 @@ class Game {
   constructor(public scene: Scene, public env: Env, public T: Track, public car: CarVisual, public tex: { smokeTex: Texture; sparkTex: Texture; concreteN: Texture }) {
     this.vehicle = new Vehicle(scene, car, T, { steering: settings.steeringHelp, abs: settings.brakingAssist, tc: settings.tractionControl });
     this.cam = new ChaseCam(scene);
+    this.cam.shakeScale = settings.cameraShake ? 1 : 0;
     this.tvCam = new FreeCamera('tv', new Vector3(0, 3, 0), scene); this.tvCam.minZ = 0.2; this.tvCam.maxZ = 6000; this.tvCam.inputs.clear();
     scene.activeCamera = this.cam.cam;
     env.setCameras([this.cam.cam, this.tvCam]);
@@ -338,7 +339,7 @@ class Game {
     this.hint = s.i; this.lastD = this.T.length - 10;
     this.lapRunning = false; this.lapTime = 0; this.lapDist = 0; this.lapValid = true; this.curSplits = [];
     this.fx.clearSkids();
-    this.cam.orbit = false; this.camMode = this.camMode === 'tv' ? 'chase' : this.camMode; this.cam.mode = this.camMode as any;
+    this.cam.orbit = false; this.camMode = this.camMode === 'tv' ? settings.camera : this.camMode; this.cam.mode = this.camMode as any;
     this.cam.snap(this.car.root);
     this.input.reset();
     canvas.focus();
@@ -563,10 +564,15 @@ class Game {
     };
   }
   cycleCam() {
-    const order: ('chase' | 'far' | 'tcam' | 'tv')[] = mode === 'tt' ? ['chase', 'far', 'tcam'] : ['tv', 'chase', 'far', 'tcam'];
+    const order: ('cockpit' | 'chase' | 'far' | 'tcam' | 'tv')[] = mode === 'tt' ? ['cockpit', 'chase', 'far', 'tcam'] : ['tv', 'cockpit', 'chase', 'far', 'tcam'];
     const i = order.indexOf(this.camMode as any);
     this.camMode = order[(i + 1) % order.length];
-    if (this.camMode !== 'tv') { this.cam.mode = this.camMode; this.cam.snap(this.car.root); }
+    const names = { cockpit: 'COCKPIT VIEW', chase: 'CHASE VIEW', far: 'FAR CHASE', tcam: 'T-CAM', tv: 'TV CAMERA' };
+    this.flash(names[this.camMode], 1.2);
+    if (this.camMode !== 'tv') {
+      this.cam.mode = this.camMode; this.cam.snap(this.car.root);
+      settings.camera = this.camMode; saveSettings(settings); // remember the player's pick
+    }
   }
   restart() {
     if (mode === 'tt') this.startTimeTrial();
@@ -594,6 +600,8 @@ class Game {
       el.onchange = () => { settings[key] = el.checked; saveSettings(settings); this.applyAids(); };
     };
     bind('optSteer', 'steeringHelp'); bind('optBrake', 'brakingAssist'); bind('optTC', 'tractionControl');
+    const shk = $<HTMLInputElement>('optShake'); shk.checked = settings.cameraShake;
+    shk.onchange = () => { settings.cameraShake = shk.checked; saveSettings(settings); this.cam.shakeScale = shk.checked ? 1 : 0; };
     const snd = $<HTMLInputElement>('optSound'); snd.checked = !this.sound.muted;
     snd.onchange = () => { this.sound.muted = !snd.checked; try { localStorage.setItem('slipangle.mute', this.sound.muted ? '1' : '0'); } catch { /* storage blocked */ } };
   }

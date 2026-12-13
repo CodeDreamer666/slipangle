@@ -6,12 +6,16 @@ export interface Settings {
   steeringHelp: boolean;
   brakingAssist: boolean;
   tractionControl: boolean;
+  /** Camera shake on kerbs and impacts. Off by default, since it can make some players dizzy. */
+  cameraShake: boolean;
+  /** Last camera the player picked with C. */
+  camera: 'cockpit' | 'chase' | 'far' | 'tcam';
 }
 
 const KEY = 'slipangle.settings.v1';
 
 export function loadSettings(): Settings {
-  const def: Settings = { quality: 'auto', steeringHelp: true, brakingAssist: true, tractionControl: true };
+  const def: Settings = { quality: 'auto', steeringHelp: true, brakingAssist: true, tractionControl: true, cameraShake: false, camera: 'cockpit' };
   try { return { ...def, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return def; }
 }
 export function saveSettings(s: Settings) { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* ignore */ } }

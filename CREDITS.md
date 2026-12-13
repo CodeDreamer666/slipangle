@@ -6,7 +6,7 @@ Slipangle is an original game. The game name, the Marrowdale Ring circuit, the t
 
 | Asset | File in build | Source | Author | Licence |
 |---|---|---|---|---|
-| "Spruit Sunrise" HDRI, 1K (sky lighting and reflections) | `env/spruit_sunrise_1k.hdr` | https://polyhaven.com/a/spruit_sunrise (downloaded from the identical copy in the three.js repository: https://github.com/mrdoob/three.js/blob/dev/examples/textures/equirectangular/spruit_sunrise_1k.hdr) | Greg Zaal | CC0 1.0 (public domain) |
+| "Spruit Sunrise" HDRI, 1K (sky lighting and reflections) | `assets/skyHdr-*.js` (the HDR file embedded as base64; source copy in `assets/spruit_sunrise_1k.hdr`) | https://polyhaven.com/a/spruit_sunrise (downloaded from the identical copy in the three.js repository: https://github.com/mrdoob/three.js/blob/dev/examples/textures/equirectangular/spruit_sunrise_1k.hdr) | Greg Zaal | CC0 1.0 (public domain) |
 
 CC0 needs no credit; the author is still named in the in-game Credits screen.
 

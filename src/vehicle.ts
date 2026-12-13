@@ -211,7 +211,7 @@ export class Vehicle {
       if (Math.abs(rearSlip) > ALPHA_P * 0.9 && vAbs > 8) target += Math.max(-0.25, Math.min(0.25, rearSlip * 0.8));
       target = Math.max(-0.42, Math.min(0.42, target));
     }
-    const rate = 4.5 * dt;
+    const rate = 7 * dt; // front wheels turn quickly so key presses show at once
     this.steer += Math.max(-rate, Math.min(rate, target - this.steer));
 
     // ---------------- engine & gearbox ----------------
