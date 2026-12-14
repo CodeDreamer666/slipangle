@@ -45,7 +45,9 @@ export class Cockpit {
     const cuff = mat('ckCuff', new Color3(0.75, 0.08, 0.06), 0.7);
     const add = (m: Mesh, parent: TransformNode, material: PBRMaterial) => {
       m.parent = parent; m.material = material; m.renderingGroupId = 1; m.isPickable = false;
-      m.receiveShadows = false; m.doNotSyncBoundingInfo = true; this.meshes.push(m); return m;
+      // always drawn while shown: it sits right in front of the eyes, so culling it saves nothing and only risks it
+      // vanishing when its bounding box lags behind the moving car
+      m.receiveShadows = false; m.alwaysSelectAsActiveMesh = true; this.meshes.push(m); return m;
     };
 
     // --- the wheel: a carbon centre plate with the screen, two grips, buttons, dials and shift paddles
