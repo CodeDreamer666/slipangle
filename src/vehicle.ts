@@ -1,5 +1,5 @@
 // Open-wheel car physics: Havok rigid body chassis + raycast suspension + simplified Pacejka tyres,
-// aero downforce/drag, 1000 hp engine with 8-speed gearbox, driving aids, and part detachment on impact.
+// aero downforce/drag, 1000 hp engine with 8-speed gearbox (top speed 360 km/h), driving aids, and part detachment on impact.
 import {
   Scene, Vector3, Quaternion, Matrix, PhysicsBody, PhysicsMotionType, PhysicsShapeBox, PhysicsShapeContainer,
   PhysicsShapeCylinder, PhysicsRaycastResult, PhysicsEngine, TransformNode, Mesh, IPhysicsCollisionEvent, PhysicsShape,
@@ -15,9 +15,13 @@ export interface Aids { steering: boolean; abs: boolean; tc: boolean; }
 const RHO = 1.225;
 const MASS = 800;
 const P_MAX = 746000;           // 1000 hp
-const RATIOS = [14.5, 11.3, 9.3, 8.0, 6.95, 6.1, 5.45, 4.88];
+// Gears spaced like a real F1 car's: each gear tops out at about 95, 130, 162, 194, 228, 265 and 305 km/h, and 8th
+// runs into the rev limiter at 360 km/h, which is the car's top speed.
+const RATIOS = [17.2, 12.58, 10.1, 8.43, 7.17, 6.17, 5.36, 4.56];
+/** Shift up when the engine passes UPSHIFT_RPM; drop a gear once the gear below would run under DOWNSHIFT_RPM. */
+const UPSHIFT_RPM = 11900, DOWNSHIFT_RPM = 11600;
 const REV_LIMIT = 12400;
-const CLA = 4.6, CDA = 1.30, FRONT_AERO = 0.44;
+const CLA = 4.6, CDA = 0.92, FRONT_AERO = 0.44;  // low enough drag to reach 360 km/h
 /** Default brake bias, the share of braking on the front axle. */
 export const BIAS_DEF = 0.58;
 /** Overtake boost: extra power from the battery, and how many seconds a full battery lasts. */
@@ -289,10 +293,14 @@ export class Vehicle {
     this.shiftTimer = Math.max(0, this.shiftTimer - dt);
     if (!this.reverse && this.shiftTimer <= 0) {
       const spinning = Math.abs(rearOmega) * CAR.wheelR > Math.abs(this.speed) * 1.25 + 3;
-      if (this.rpm > 12050 && this.gear < 8 && !spinning) { this.gear++; this.shiftTimer = 0.03; }
-      // downshift on road speed, not wheel speed: a wheel that locks for a moment under braking used to drop the
-      // gearbox straight to 1st, and the engine braking from 1st at speed then locked the rear wheels again
-      else if (this.gear > 1 && Math.max(Math.abs(rearOmega), Math.abs(this.fwdSpeed) / CAR.wheelR) * RATIOS[this.gear - 1] * 60 / (2 * Math.PI) < 7400 && !clutchSlip) { this.gear--; this.shiftTimer = 0.05; }
+      // gears go on road speed, so wheelspin and a wheel locking for a moment under braking do not move the gearbox
+      // (it only shifts up early if the engine is about to hit the limiter). Lifting off or braking, it drops a gear
+      // as soon as the gear below fits, so the gear always matches the speed; the old rule waited until the engine
+      // fell to 7400 rpm, which left the car in 7th or 8th at 220 km/h after braking. On the throttle it waits a
+      // little longer, so it never shifts up and down in turn.
+      const roadRpm = (g: number) => Math.abs(this.fwdSpeed) / CAR.wheelR * RATIOS[g - 1] * 60 / (2 * Math.PI);
+      if ((roadRpm(this.gear) > UPSHIFT_RPM || this.rpm > REV_LIMIT - 100) && this.gear < 8 && !spinning) { this.gear++; this.shiftTimer = 0.03; }
+      else if (this.gear > 1 && roadRpm(this.gear - 1) < (throttle > 0.3 ? DOWNSHIFT_RPM - 1000 : DOWNSHIFT_RPM) && !clutchSlip) { this.gear--; this.shiftTimer = 0.05; }
     }
     // overtake boost: extra power while the battery lasts; braking (and a little lifting off) charges it back up
     this.boostOn = this.boost && this.ers > 0 && throttle > 0.3 && !this.reverse && !this.neutral && this.fwdSpeed > 3;
@@ -300,7 +308,8 @@ export class Vehicle {
     else if (brake > 0.05 && this.fwdSpeed > 8) this.ers = Math.min(1, this.ers + dt * brake / 14);
     else if (throttle < 0.05 && this.fwdSpeed > 20) this.ers = Math.min(1, this.ers + dt / 90);
     let tEng = Math.min(this.boostOn ? 760 : 640, (P_MAX + (this.boostOn ? ERS_KW * 1000 : 0)) / Math.max(engOmega, 400));
-    if (this.rpm > REV_LIMIT) tEng = 0;
+    // the rev limiter: power fades out over the last 200 rpm, so 8th gear holds the car at 360 km/h
+    tEng *= Math.max(0, Math.min(1, (REV_LIMIT - this.rpm) / 200));
     let driveT = tEng * throttle * ratio * 0.93;
     // F1 gearboxes shift without a break in drive; a short, small dip in torque is all you feel
     if (this.shiftTimer > 0) driveT *= 0.7;
