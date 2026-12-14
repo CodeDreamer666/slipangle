@@ -1,29 +1,64 @@
-// The driver's own view in the cockpit: an F1 steering wheel with a small screen and shift lights, gloved hands on its
-// grips, and forearms. The wheel turns with the steering, the hands turn with it, and the arms follow the hands.
-// It is drawn only in the cockpit view, after the rest of the scene (its own rendering group), because the car's body
-// shell closes over the cockpit opening and would hide it. About 20 small meshes, no shadows: cheap on weak laptops.
+// The driver's own view in the cockpit: a modern F1 steering wheel and the driver's gloved hands and forearms.
+// The wheel is built like the real ones: a carbon face shaped like a flat-bottomed butterfly, fat rubber grips on the
+// sides, a screen in the middle with the shift lights in a row above it, rotary dials, coloured buttons and the shift
+// and clutch paddles behind. The hands wrap the grips from the outside with the fingers behind the wheel (on the
+// paddles) and the thumbs resting on the face, the way drivers hold them.
+// The wheel turns with the steering, the hands turn with it, and the arms follow the hands. All of the wheel and both
+// hands are merged into one mesh (a handful of draw calls), drawn only in the cockpit view and after the rest of the
+// scene (its own rendering group), because the car's body shell closes over the cockpit opening and would hide it.
 import {
   Scene, Mesh, MeshBuilder, TransformNode, Vector3, Quaternion, Color3, PBRMaterial, DynamicTexture, Matrix,
+  VertexData, Texture,
 } from '@babylonjs/core';
 import type { CarVisual } from './carModel';
 
 export interface WheelState { steer: number; rpm: number; gear: number; reverse: boolean; speed: number; }
 
 // all in the car's own frame (x right, y up, z forward); the driver's eyes are at (0, 0.885, -0.04)
-const WHEEL_POS = new Vector3(0, 0.695, 0.40);
-const WHEEL_TILT = 0.32;        // top of the wheel leans forward so it faces the driver
+const WHEEL_POS = new Vector3(0, 0.662, 0.435);
+const WHEEL_TILT = 0.42;        // top of the wheel leans forward so its face looks up at the driver
 const STEER_RATIO = 5.2;        // steering wheel turn for each radian of front wheel angle
 const MAX_TURN = 1.75;          // about 100 degrees each way, like a real F1 wheel
-const GRIP_X = 0.128;
+const GRIP_X = 0.129;           // grip centre from the middle; the whole wheel is about 28 cm wide
+const FACE_Z = -0.012;          // front face of the carbon body (toward the driver is -z)
+
+/** A flat plate from an outline that every point of which can be seen from (0,0): front, back and the edge. */
+function plate(name: string, scene: Scene, outline: [number, number][], depth: number, uvScale: number): Mesh {
+  const pos: number[] = [], nrm: number[] = [], uv: number[] = [], idx: number[] = [];
+  const n = outline.length;
+  for (const [side, z, nz] of [[0, -depth / 2, -1], [1, depth / 2, 1]] as const) {
+    const base = pos.length / 3;
+    pos.push(0, 0, z); nrm.push(0, 0, nz); uv.push(0.5, 0.5);
+    for (const [x, y] of outline) { pos.push(x, y, z); nrm.push(0, 0, nz); uv.push(0.5 + x * uvScale, 0.5 + y * uvScale); }
+    for (let i = 0; i < n; i++) {
+      const a = base + 1 + i, b = base + 1 + (i + 1) % n;
+      // seen from the driver (-z) the outline runs clockwise; Babylon draws clockwise triangles as front faces
+      if (side === 0) idx.push(base, a, b); else idx.push(base, b, a);
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const [x0, y0] = outline[i], [x1, y1] = outline[(i + 1) % n];
+    const ex = x1 - x0, ey = y1 - y0, l = Math.hypot(ex, ey) || 1;
+    const nx = -ey / l, ny = ex / l; // outward for a clockwise outline
+    const base = pos.length / 3;
+    pos.push(x0, y0, -depth / 2, x1, y1, -depth / 2, x1, y1, depth / 2, x0, y0, depth / 2);
+    for (let k = 0; k < 4; k++) nrm.push(nx, ny, 0);
+    uv.push(0, 0, l * uvScale, 0, l * uvScale, depth * uvScale, 0, depth * uvScale);
+    idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+  }
+  const m = new Mesh(name, scene);
+  const vd = new VertexData(); vd.positions = pos; vd.normals = nrm; vd.uvs = uv; vd.indices = idx; vd.applyToMesh(m);
+  return m;
+}
 
 export class Cockpit {
   root: TransformNode;
   private spin: TransformNode;
   private wrists: TransformNode[] = [];
-  private elbows = [new Vector3(-0.24, 0.53, 0.05), new Vector3(0.24, 0.53, 0.05)];
+  private elbows = [new Vector3(-0.25, 0.50, 0.10), new Vector3(0.25, 0.50, 0.10)];
   private arms: Mesh[] = [];
-  private meshes: Mesh[] = [];
   private screen: DynamicTexture;
+  private leds: DynamicTexture;
   private screenT = 0; private last = '';
   private on = true;
 
@@ -34,71 +69,143 @@ export class Cockpit {
     wheel.parent = this.root; wheel.position.copyFrom(WHEEL_POS); wheel.rotation.x = WHEEL_TILT;
     this.spin = new TransformNode('wheelSpin', scene); this.spin.parent = wheel;
 
-    const carbon = car.mats.carbon, rubber = car.mats.rubber;
     const mat = (name: string, c: Color3, rough: number, metal = 0) => {
       const m = new PBRMaterial(name, scene); m.albedoColor = c; m.roughness = rough; m.metallic = metal; return m;
     };
-    const alu = mat('ckAlu', new Color3(0.55, 0.56, 0.58), 0.35, 1);
-    const glove = mat('ckGlove', new Color3(0.10, 0.10, 0.11), 0.85);
-    const palm = mat('ckPalm', new Color3(0.42, 0.42, 0.44), 0.9);
-    const suit = mat('ckSuit', new Color3(0.06, 0.08, 0.14), 0.8);
-    const cuff = mat('ckCuff', new Color3(0.75, 0.08, 0.06), 0.7);
-    const add = (m: Mesh, parent: TransformNode, material: PBRMaterial) => {
-      m.parent = parent; m.material = material; m.renderingGroupId = 1; m.isPickable = false;
-      // always drawn while shown: it sits right in front of the eyes, so culling it saves nothing and only risks it
-      // vanishing when its bounding box lags behind the moving car
-      m.receiveShadows = false; m.alwaysSelectAsActiveMesh = true; this.meshes.push(m); return m;
-    };
+    // carbon face with a visible weave
+    const carbon = mat('ckCarbon', new Color3(0.30, 0.30, 0.32), 0.38);
+    const weave = car.mats.carbon?.albedoTexture as Texture | null;
+    if (weave) { carbon.albedoTexture = weave; carbon.albedoColor = new Color3(0.75, 0.75, 0.8); }
+    carbon.backFaceCulling = false;
+    const grip = mat('ckGrip', new Color3(0.035, 0.035, 0.04), 0.92);
+    const gripBand = mat('ckGripBand', new Color3(0.0, 0.55, 0.65), 0.7);
+    const alu = mat('ckAlu', new Color3(0.62, 0.63, 0.66), 0.3, 1);
+    const black = mat('ckBlack', new Color3(0.012, 0.012, 0.014), 0.5);
+    const white = mat('ckWhite', new Color3(0.85, 0.85, 0.85), 0.5);
+    const btn = [
+      mat('ckBtnRed', new Color3(0.8, 0.05, 0.04), 0.45), mat('ckBtnYellow', new Color3(0.95, 0.75, 0.05), 0.45),
+      mat('ckBtnBlue', new Color3(0.08, 0.3, 0.9), 0.45), mat('ckBtnGreen', new Color3(0.1, 0.7, 0.2), 0.45),
+      mat('ckBtnOrange', new Color3(0.95, 0.4, 0.05), 0.45), white,
+    ];
+    // race gloves: dark with a coloured strap and logo patch, matching the car
+    const glove = mat('ckGlove', new Color3(0.045, 0.05, 0.06), 0.85);
+    const gloveAccent = mat('ckGloveAccent', new Color3(0.0, 0.62, 0.74), 0.7);
+    const suit = mat('ckSuit', new Color3(0.035, 0.07, 0.14), 0.8);
 
-    // --- the wheel: a carbon centre plate with the screen, two grips, buttons, dials and shift paddles
-    const plate = add(MeshBuilder.CreateBox('ckPlate', { width: 0.21, height: 0.115, depth: 0.026 }, scene), this.spin, carbon);
-    plate.position.z = 0.004;
-    const top = add(MeshBuilder.CreateBox('ckTop', { width: 0.15, height: 0.02, depth: 0.03 }, scene), this.spin, carbon);
-    top.position.set(0, 0.063, 0.004);
+    // every wheel and hand part is built around a temporary origin, then all are merged into one mesh on the wheel
+    const tmp = new TransformNode('ckTmp', scene);
+    const parts: Mesh[] = [];
+    const add = <T extends Mesh>(m: T, material: PBRMaterial, parent: TransformNode = tmp) => { m.parent = parent; m.material = material; parts.push(m); return m; };
+
+    // --- wheel body: flat-bottomed butterfly outline, clockwise from the top centre as the driver sees it
+    const half: [number, number][] = [[0, 0.074], [0.04, 0.073], [0.075, 0.068], [0.098, 0.058], [0.112, 0.04], [0.114, 0.0],
+      [0.11, -0.03], [0.098, -0.048], [0.07, -0.058], [0.035, -0.062], [0, -0.062]];
+    const outline: [number, number][] = [...half, ...half.slice(1, -1).reverse().map(([x, y]) => [-x, y] as [number, number])];
+    // the two halves above run right side top to bottom, then left side bottom to top: clockwise from the driver
+    const body = add(plate('ckBody', scene, outline, 0.024, 6), carbon);
+    body.position.z = FACE_Z + 0.012;
+    // a raised black rim along the top that carries the shift lights
+    const rim = add(MeshBuilder.CreateBox('ckRim', { width: 0.15, height: 0.014, depth: 0.012 }, scene), black);
+    rim.position.set(0, 0.064, FACE_Z - 0.002);
+    // the screen sits in a black bezel in the upper middle
+    const bezel = add(MeshBuilder.CreateBox('ckBezel', { width: 0.112, height: 0.066, depth: 0.006 }, scene), black);
+    bezel.position.set(0, 0.016, FACE_Z - 0.002);
+    this.screen = new DynamicTexture('ckScreen', { width: 256, height: 144 }, scene, false);
+    const sm = new PBRMaterial('ckScreenMat', scene); sm.unlit = true; sm.albedoTexture = this.screen;
+    const scr = add(MeshBuilder.CreatePlane('ckLcd', { width: 0.1, height: 0.056 }, scene), sm);
+    scr.position.set(0, 0.016, FACE_Z - 0.0055);
+    this.leds = new DynamicTexture('ckLeds', { width: 256, height: 16 }, scene, false);
+    const lm = new PBRMaterial('ckLedMat', scene); lm.unlit = true; lm.albedoTexture = this.leds;
+    const ledStrip = add(MeshBuilder.CreatePlane('ckLedStrip', { width: 0.13, height: 0.0085 }, scene), lm);
+    ledStrip.position.set(0, 0.064, FACE_Z - 0.0085);
+
     for (const s of [-1, 1]) {
-      const grip = add(MeshBuilder.CreateCapsule('ckGrip', { radius: 0.021, height: 0.145, tessellation: 10, subdivisions: 1 }, scene), this.spin, rubber);
-      grip.position.set(s * GRIP_X, -0.004, -0.004); grip.rotation.z = s * 0.10;
-      // shift paddle behind each grip (right: up, left: down)
-      const pad = add(MeshBuilder.CreateBox('ckPaddle', { width: 0.07, height: 0.05, depth: 0.006 }, scene), this.spin, alu);
-      pad.position.set(s * 0.085, 0.022, 0.03); pad.rotation.z = -s * 0.25;
-      // two rotary dials and a row of buttons on each side of the screen
-      const dial = add(MeshBuilder.CreateCylinder('ckDial', { diameter: 0.022, height: 0.012, tessellation: 12 }, scene), this.spin, alu);
-      dial.rotation.x = Math.PI / 2; dial.position.set(s * 0.072, -0.03, -0.014);
-      for (let i = 0; i < 3; i++) {
-        const b = add(MeshBuilder.CreateCylinder('ckBtn', { diameter: 0.012, height: 0.008, tessellation: 8 }, scene), this.spin,
-          i === 0 ? cuff : i === 1 ? palm : alu);
-        b.rotation.x = Math.PI / 2; b.position.set(s * (0.058 + i * 0.012), 0.026 - i * 0.012, -0.015);
+      // fat rubber grips, a little wider apart at the bottom, with a coloured band at the top
+      const g = add(MeshBuilder.CreateCapsule('ckGrip', { radius: 0.02, height: 0.15, tessellation: 12, subdivisions: 2 }, scene), grip);
+      g.position.set(s * GRIP_X, -0.004, -0.002); g.rotation.z = s * 0.12; g.scaling.set(1, 1, 1.15);
+      const band = add(MeshBuilder.CreateCylinder('ckGripBand', { diameter: 0.042, height: 0.012, tessellation: 12 }, scene), gripBand);
+      band.position.set(s * (GRIP_X - 0.006), 0.058, -0.002); band.rotation.z = s * 0.12;
+      // shift paddle (upper) and clutch paddle (lower) behind each grip; their tips show past the wheel's edge
+      const sp = add(MeshBuilder.CreateBox('ckShift', { width: 0.085, height: 0.045, depth: 0.005 }, scene), carbon);
+      sp.position.set(s * 0.1, 0.05, 0.022); sp.rotation.z = -s * 0.35;
+      const cl = add(MeshBuilder.CreateBox('ckClutch', { width: 0.07, height: 0.03, depth: 0.005 }, scene), alu);
+      cl.position.set(s * 0.085, -0.035, 0.026); cl.rotation.z = s * 0.25;
+      // rotary dials: two by the screen and two lower down on each side, each with a white mark
+      const dials: [number, number][] = [[0.083, 0.008], [0.072, -0.034], [0.034, -0.044]];
+      dials.forEach(([dx, dy], i) => {
+        const d = add(MeshBuilder.CreateCylinder('ckDial', { diameter: i === 0 ? 0.02 : 0.017, height: 0.011, tessellation: 14 }, scene), alu);
+        d.rotation.x = Math.PI / 2; d.position.set(s * dx, dy, FACE_Z - 0.0055);
+        const mark = add(MeshBuilder.CreateBox('ckDialMark', { width: 0.0022, height: 0.007, depth: 0.002 }, scene), white);
+        mark.position.set(s * dx, dy + 0.004, FACE_Z - 0.0115); mark.rotation.z = s * (0.6 - i * 0.5);
+        const skirt = add(MeshBuilder.CreateCylinder('ckDialSkirt', { diameter: (i === 0 ? 0.02 : 0.017) + 0.007, height: 0.003, tessellation: 14 }, scene), black);
+        skirt.rotation.x = Math.PI / 2; skirt.position.set(s * dx, dy, FACE_Z - 0.0015);
+      });
+      // coloured push buttons up by the thumbs and down the sides
+      const buttons: [number, number, number][] = [[0.07, 0.05, s < 0 ? 0 : 2], [0.088, 0.036, s < 0 ? 1 : 3], [0.097, 0.018, 5],
+        [0.098, -0.012, s < 0 ? 4 : 5], [0.09, -0.03, 5]];
+      for (const [bx, by, c] of buttons) {
+        const b = add(MeshBuilder.CreateCylinder('ckBtn', { diameter: 0.011, height: 0.007, tessellation: 10 }, scene), btn[c]);
+        b.rotation.x = Math.PI / 2; b.position.set(s * bx, by, FACE_Z - 0.0035);
       }
     }
-    // the screen with the shift lights along its top
-    this.screen = new DynamicTexture('ckScreen', { width: 256, height: 128 }, scene, false);
-    const sm = new PBRMaterial('ckScreenMat', scene);
-    sm.unlit = true; sm.albedoColor = Color3.White(); sm.albedoTexture = this.screen; sm.emissiveColor = Color3.Black();
-    const scr = add(MeshBuilder.CreatePlane('ckLcd', { width: 0.1, height: 0.05 }, scene), this.spin, sm);
-    scr.position.set(0, 0.012, -0.0095);
+    // two small buttons under the screen (neutral and pit limiter on the real ones)
+    for (const [bx, c] of [[-0.012, 1], [0.012, 3]] as const) {
+      const b = add(MeshBuilder.CreateCylinder('ckBtn', { diameter: 0.01, height: 0.007, tessellation: 10 }, scene), btn[c]);
+      b.rotation.x = Math.PI / 2; b.position.set(bx, -0.026, FACE_Z - 0.0035);
+    }
 
-    // --- gloved hands on the grips; they belong to the turning part of the wheel, so they turn with it
+    // --- hands: the back of the glove wraps the outside of each grip, the fingers curl round behind the wheel onto
+    // the paddles, and the thumb lies across the face by the top buttons
     for (const s of [-1, 1]) {
-      const hand = new TransformNode('ckHand', scene); hand.parent = this.spin;
-      hand.position.set(s * GRIP_X, 0.008, -0.006); hand.rotation.z = s * 0.10;
-      const back = add(MeshBuilder.CreateSphere('ckGloveBack', { diameter: 1, segments: 8 }, scene), hand, glove);
-      back.scaling.set(0.062, 0.095, 0.062); back.position.set(s * 0.012, 0, -0.018);
-      const fingers = add(MeshBuilder.CreateSphere('ckFingers', { diameter: 1, segments: 8 }, scene), hand, palm);
-      fingers.scaling.set(0.05, 0.085, 0.042); fingers.position.set(-s * 0.004, 0, 0.016);
-      const thumb = add(MeshBuilder.CreateCapsule('ckThumb', { radius: 0.011, height: 0.05, tessellation: 8, subdivisions: 1 }, scene), hand, glove);
-      thumb.position.set(-s * 0.026, 0.03, -0.022); thumb.rotation.z = s * 1.15;
-      const band = add(MeshBuilder.CreateCylinder('ckCuff', { diameter: 0.052, height: 0.022, tessellation: 12 }, scene), hand, suit);
-      band.position.set(s * 0.018, -0.052, -0.04); band.rotation.x = -0.6;
-      const wrist = new TransformNode('ckWrist', scene); wrist.parent = hand; wrist.position.set(s * 0.02, -0.06, -0.05);
+      const hand = new TransformNode('ckHand', scene); hand.parent = tmp;
+      hand.position.set(s * GRIP_X, 0.006, 0); hand.rotation.z = s * 0.12;
+      const back = add(MeshBuilder.CreateSphere('ckGloveBack', { diameter: 1, segments: 10 }, scene), glove, hand);
+      back.scaling.set(0.042, 0.094, 0.066); back.position.set(s * 0.019, -0.002, 0.004); back.rotation.y = s * 0.25;
+      // knuckles: four curled fingers behind the grip, peeking round its outer edge
+      for (let k = 0; k < 4; k++) {
+        const f = add(MeshBuilder.CreateCapsule('ckFinger', { radius: 0.0095, height: 0.05, tessellation: 8, subdivisions: 1 }, scene), glove, hand);
+        f.position.set(s * 0.004, 0.03 - k * 0.021, 0.026); f.rotation.y = s * Math.PI / 2; f.rotation.z = 0.05;
+      }
+      // logo patch and wrist strap in the team colour
+      const patch = add(MeshBuilder.CreateBox('ckPatch', { width: 0.004, height: 0.03, depth: 0.026 }, scene), gloveAccent, hand);
+      patch.position.set(s * 0.04, 0.004, -0.006); patch.rotation.y = s * 0.25;
+      const strap = add(MeshBuilder.CreateCylinder('ckStrap', { diameter: 0.058, height: 0.02, tessellation: 12 }, scene), gloveAccent, hand);
+      strap.position.set(s * 0.024, -0.058, -0.012); strap.rotation.x = -0.35; strap.rotation.z = s * 0.25;
+      // the thumb, in two parts, lying on the face toward the top buttons
+      const t1 = add(MeshBuilder.CreateCapsule('ckThumb1', { radius: 0.0115, height: 0.04, tessellation: 8, subdivisions: 1 }, scene), glove, hand);
+      t1.position.set(-s * 0.006, 0.024, -0.024); t1.rotation.z = s * 1.0;
+      const t2 = add(MeshBuilder.CreateCapsule('ckThumb2', { radius: 0.0105, height: 0.032, tessellation: 8, subdivisions: 1 }, scene), glove, hand);
+      t2.position.set(-s * 0.026, 0.04, -0.024); t2.rotation.z = s * 1.35;
+      const wrist = new TransformNode('ckWrist', scene); wrist.parent = this.spin;
+      // the wrist point, in the wheel's frame: below and outside the back of the hand, toward the driver
+      const wp = Vector3.TransformCoordinates(new Vector3(s * 0.026, -0.07, -0.022), Matrix.RotationZ(s * 0.12)).add(new Vector3(s * GRIP_X, 0.006, 0));
+      wrist.position.copyFrom(wp);
       this.wrists.push(wrist);
     }
+    // one mesh for the whole wheel and both hands, with one sub-mesh per material
+    tmp.computeWorldMatrix(true);
+    for (const p of parts) p.computeWorldMatrix(true);
+    const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, true)!;
+    merged.name = 'ckWheel';
+    merged.parent = this.spin;
+    tmp.dispose();
+    this.setup(merged);
+
     // --- forearms in the race suit, from the elbows (fixed) to the wrists (moving)
     for (let i = 0; i < 2; i++) {
-      const arm = add(MeshBuilder.CreateCylinder('ckArm', { diameterTop: 0.068, diameterBottom: 0.092, height: 1, tessellation: 12 }, scene), this.root, suit);
-      arm.rotationQuaternion = new Quaternion();
+      const arm = MeshBuilder.CreateCylinder('ckArm', { diameterTop: 0.07, diameterBottom: 0.095, height: 1, tessellation: 12 }, scene);
+      arm.parent = this.root; arm.material = suit; arm.rotationQuaternion = new Quaternion();
+      this.setup(arm);
       this.arms.push(arm);
     }
     this.setVisible(false);
+  }
+
+  private setup(m: Mesh) {
+    m.renderingGroupId = 1; m.isPickable = false; m.receiveShadows = false;
+    // always drawn while shown: it sits right in front of the eyes, so culling it saves nothing and only risks it
+    // vanishing when its bounding box lags behind the moving car
+    m.alwaysSelectAsActiveMesh = true;
   }
 
   setVisible(on: boolean) {
@@ -127,29 +234,38 @@ export class Cockpit {
       arm.scaling.set(1, len, 1);
       Quaternion.FromUnitVectorsToRef(up, d.scale(1 / len), arm.rotationQuaternion!);
     }
-    // the screen: gear, speed and the shift lights, redrawn about 15 times a second
+    // the screen and shift lights, redrawn about 15 times a second
     this.screenT -= dt;
     if (this.screenT > 0) return;
     this.screenT = 1 / 15;
     const lit = Math.max(0, Math.min(15, Math.round((v.rpm - 9000) / 3000 * 15)));
     const gear = v.reverse ? 'R' : v.speed < 0.5 && v.gear <= 1 ? 'N' : String(v.gear);
     const kmh = Math.round(v.speed * 3.6);
-    const key = `${lit}|${gear}|${kmh}`;
+    const flash = lit >= 15 && Math.floor(performance.now() / 90) % 2 === 0;
+    const key = `${lit}|${gear}|${kmh}|${flash}|${Math.round(v.rpm / 100)}`;
     if (key === this.last) return;
     this.last = key;
-    const c = this.screen.getContext() as CanvasRenderingContext2D;
-    c.fillStyle = '#05070a'; c.fillRect(0, 0, 256, 128);
+    // shift lights: green, red, then blue, all flashing at the limit
+    const l = this.leds.getContext() as CanvasRenderingContext2D;
+    l.fillStyle = '#020203'; l.fillRect(0, 0, 256, 16);
     for (let i = 0; i < 15; i++) {
-      const on = i < lit;
-      c.fillStyle = !on ? '#1a1d22' : i < 5 ? '#2ee86a' : i < 10 ? '#ff3030' : '#3a7bff';
-      c.beginPath(); c.arc(16 + i * 16, 12, 6, 0, Math.PI * 2); c.fill();
+      const on = flash ? false : i < lit;
+      l.fillStyle = !on ? '#15171b' : i < 5 ? '#33ff66' : i < 10 ? '#ff2a2a' : '#4a7dff';
+      l.fillRect(3 + i * 17, 3, 13, 10);
     }
-    c.fillStyle = '#ffffff'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.font = 'bold 84px sans-serif'; c.fillText(gear, 128, 78);
-    c.font = 'bold 30px sans-serif'; c.fillStyle = '#ffd400'; c.fillText(String(kmh), 44, 78);
-    c.font = '16px sans-serif'; c.fillStyle = '#9aa3ad'; c.fillText('KM/H', 44, 104);
-    c.font = 'bold 26px sans-serif'; c.fillStyle = '#ffffff'; c.fillText(String(Math.round(v.rpm / 100) * 100), 212, 78);
-    c.font = '16px sans-serif'; c.fillStyle = '#9aa3ad'; c.fillText('RPM', 212, 104);
+    this.leds.update();
+    // screen: gear in the middle, speed and rpm at the sides, an energy bar along the bottom
+    const c = this.screen.getContext() as CanvasRenderingContext2D;
+    c.fillStyle = '#04060a'; c.fillRect(0, 0, 256, 144);
+    c.strokeStyle = '#1f2a36'; c.lineWidth = 2; c.strokeRect(70, 8, 116, 104);
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillStyle = '#ffffff'; c.font = 'bold 92px sans-serif'; c.fillText(gear, 128, 64);
+    c.fillStyle = '#ffd400'; c.font = 'bold 30px sans-serif'; c.fillText(String(kmh), 36, 50);
+    c.fillStyle = '#8b96a3'; c.font = '14px sans-serif'; c.fillText('KPH', 36, 76);
+    c.fillStyle = '#ffffff'; c.font = 'bold 22px sans-serif'; c.fillText(String(Math.round(v.rpm / 100) * 100), 221, 50);
+    c.fillStyle = '#8b96a3'; c.font = '14px sans-serif'; c.fillText('RPM', 221, 76);
+    c.fillStyle = '#16202b'; c.fillRect(12, 124, 232, 10);
+    c.fillStyle = '#2ee86a'; c.fillRect(12, 124, 232 * 0.7, 10);
     this.screen.update();
   }
 }
