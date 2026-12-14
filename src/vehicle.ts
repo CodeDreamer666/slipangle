@@ -25,7 +25,13 @@ const REAR_MU = 1.08, ALPHA_PR = 0.085;
 const MF_B = 1.10, MF_C = 1.85, MF_E = 0.15;
 const L_REST = 0.12;
 const SURF_MU: Record<Surface, number> = { road: 1, kerb: 0.94, grass: 0.58, gravel: 0.42 };
-const SURF_DRAG: Record<Surface, number> = { road: 0, kerb: 0, grass: 250, gravel: 1700 };
+// Extra rolling drag per wheel off the road, in newtons: a fixed part plus a part that grows with speed, up to a cap.
+// Gravel slows a fast car hard (about 1 g) but still lets a car crawl out under power, at up to about 35 km/h, like
+// real F1 gravel traps. (A fixed 1700 N per wheel used to be more than the rear tyres could push on gravel, so a car
+// that stopped in a trap could never drive out.)
+const SURF_DRAG: Record<Surface, [number, number, number]> = {
+  road: [0, 0, 0], kerb: [0, 0, 0], grass: [250, 0, 250], gravel: [140, 62, 1800],
+};
 
 function mf(s: number) { const bs = MF_B * s; return Math.sin(MF_C * Math.atan(bs - MF_E * (bs - Math.atan(bs)))); }
 
@@ -376,7 +382,9 @@ export class Vehicle {
       const Fx = sFx / N, Fy = this.dbgNoLat ? 0 : sFy / N;
       wh.fx = Fx; wh.fy = Fy;
       // rolling / surface drag
-      const roll = (0.012 * Fz + SURF_DRAG[wh.surface]) * Math.sign(vLong) * Math.min(1, Math.abs(vLong));
+      const [d0, d1, dMax] = SURF_DRAG[wh.surface];
+      const surfDrag = Math.min(dMax, d0 + d1 * Math.abs(vLong));
+      const roll = (0.012 * Fz + surfDrag) * Math.sign(vLong) * Math.min(1, Math.abs(vLong));
       const F = wf.scale(Fx - roll).add(wr.scale(Fy)).add(n.scale(Fz));
       body.applyImpulse(F.scale(dt), cp);
       wh.angle += wh.omega * dt;

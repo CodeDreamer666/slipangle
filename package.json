@@ -12,6 +12,7 @@
     "lap": "rolldown tools/lap-test.ts --platform node --format esm --file .lap-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .lap-test.mjs",
     "race": "rolldown tools/race-test.ts --platform node --format esm --file .race-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .race-test.mjs",
     "accel": "rolldown tools/accel-test.ts --platform node --format esm --file .accel-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .accel-test.mjs",
+    "gravel": "rolldown tools/gravel-test.ts --platform node --format esm --file .gravel-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .gravel-test.mjs",
     "smooth": "rolldown tools/smooth-test.ts --platform node --format esm --file .smooth-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .smooth-test.mjs"
   },
   "dependencies": {
