@@ -12,7 +12,7 @@ import { buildTrackData, buildTrackVisuals, Track, ROAD_HALF, KERB_W } from './t
 import { buildCar, triangleCount, CarVisual, addCarLods, instanceCar, Livery } from './carModel';
 import { Race, RacingLine, RaceCar } from './race';
 import { DRIVERS, TEAMS } from './teams';
-import { Vehicle, Inputs } from './vehicle';
+import { Vehicle, Inputs, PIT_KMH } from './vehicle';
 import { Input } from './input';
 import { ChaseCam } from './camera';
 import { Cockpit } from './cockpit';
@@ -115,7 +115,7 @@ class Game {
   hint = 0;
   // time trial
   lapRunning = false; lapTime = 0; lapDist = 0; lastD = 0; lapValid = true; lapCount = 0;
-  best = Infinity; bestSplits: number[] = []; curSplits: number[] = [];
+  best = Infinity; bestSplits: number[] = []; curSplits: number[] = []; lastLap = Infinity;
   // crash test
   obstacle: Obstacle = 'wall'; launchKmh = 220; props: Props | null = null;
   speedRing: number[] = []; actionZ = 0;
@@ -133,6 +133,7 @@ class Game {
 
   constructor(public scene: Scene, public env: Env, public T: Track, public car: CarVisual, public tex: { smokeTex: Texture; sparkTex: Texture; concreteN: Texture }) {
     this.vehicle = new Vehicle(scene, car, T, { steering: settings.steeringHelp, abs: settings.brakingAssist, tc: settings.tractionControl });
+    this.vehicle.brakeBias = Math.max(0.52, Math.min(0.66, Number(settings.brakeBias) || 0.58));
     this.cam = new ChaseCam(scene);
     this.cam.shakeScale = settings.cameraShake ? 1 : 0;
     this.cam.headScale = settings.headMovement ? 1 : 0;
@@ -201,6 +202,7 @@ class Game {
         const p = this.car.root.position; const f = Vector3.TransformNormal(Vector3.Forward(), this.car.root.computeWorldMatrix(true));
         this.hint = this.auto.drive(p, f, v.fwdSpeed, this.hint, inp);
       } else { inp.throttle = this.input.state.throttle; inp.brake = this.input.state.brake; inp.steer = this.input.state.steer; }
+      v.boost = (mode === 'tt' || mode === 'race') && !this.autoOn && !paused && this.input.boost;
       if (mode === 'race' && this.race) this.race.preStep(FIXED, inp);
       else v.preStep(FIXED, inp);
     });
@@ -360,9 +362,14 @@ class Game {
       if (this.lapRunning && this.bestSplits.length > k + 1 && k > 0) {
         const bt = this.bestSplits[k] + (this.bestSplits[k + 1] - this.bestSplits[k]) * ((this.lapDist - k * 10) / 10);
         const d = this.lapTime - bt;
+        this.cockpit.timing.delta = d;
         dEl.textContent = `${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(3)}`;
         dEl.className = 'val mono ' + (d < 0 ? 'ahead' : 'behind');
-      } else { dEl.textContent = '±0.000'; dEl.className = 'val mono'; }
+      } else { dEl.textContent = '±0.000'; dEl.className = 'val mono'; this.cockpit.timing.delta = null; }
+      const tm = this.cockpit.timing;
+      tm.lapTime = this.lapRunning ? this.lapTime : null; tm.deltaLabel = 'DELTA TO BEST';
+      tm.lastLap = isFinite(this.lastLap) ? this.lastLap : null; tm.bestLap = isFinite(this.best) ? this.best : null;
+      tm.pos = null; tm.lap = this.lapRunning ? this.lapCount + 1 : null; tm.laps = null;
     } else if (mode === 'race') {
       // filled in by raceHud
     } else {
@@ -413,7 +420,7 @@ class Game {
     const s = this.T.sample(this.T.length - 10);
     this.vehicle.reset(new Vector3(s.x, 0.03, s.z), Math.atan2(s.tx, s.tz));
     this.hint = s.i; this.lastD = this.T.length - 10;
-    this.lapRunning = false; this.lapTime = 0; this.lapDist = 0; this.lapValid = true; this.curSplits = [];
+    this.lapRunning = false; this.lapTime = 0; this.lapDist = 0; this.lapValid = true; this.curSplits = []; this.lastLap = Infinity;
     this.fx.clearSkids();
     this.cam.orbit = false; this.camMode = this.camMode === 'tv' ? settings.camera : this.camMode; this.cam.mode = this.camMode as any;
     this.cam.snap(this.car.root);
@@ -444,7 +451,7 @@ class Game {
 
   finishLap() {
     const t = this.lapTime; const valid = this.lapValid && this.vehicle.detached.size === 0;
-    this.lapCount++;
+    this.lapCount++; this.lastLap = t;
     let note = '';
     if (!valid) note = this.vehicle.detached.size ? 'Car damaged · not saved' : 'Lap invalid · not saved';
     else if (t < this.best) {
@@ -641,8 +648,30 @@ class Game {
       else if (code === 'KeyC') this.cycleCam();
       else if (code === 'KeyF') { this.showFps = !this.showFps; $('fps').textContent = ''; }
       else if (code === 'Enter' && (mode === 'crashSetup')) this.launch();
+      else if (['BracketLeft', 'BracketRight', 'Minus', 'Equal', 'KeyP', 'KeyN', 'Tab'].includes(code)) this.wheelButton(code);
       else if (code === 'KeyM') { this.sound.muted = !this.sound.muted; try { localStorage.setItem('slipangle.mute', this.sound.muted ? '1' : '0'); } catch { /* storage blocked */ } }
     };
+  }
+  /** The steering wheel's buttons: brake bias, pit limiter, neutral and the screen page dial. */
+  wheelButton(code: string) {
+    if ((mode !== 'tt' && mode !== 'race') || paused || this.autoOn) return;
+    const v = this.vehicle;
+    if (code === 'BracketLeft' || code === 'BracketRight' || code === 'Minus' || code === 'Equal') {
+      const step = code === 'BracketRight' || code === 'Equal' ? 0.005 : -0.005;
+      v.brakeBias = Math.round(Math.max(0.52, Math.min(0.66, v.brakeBias + step)) * 1000) / 1000;
+      settings.brakeBias = v.brakeBias; saveSettings(settings);
+      this.flash(`BRAKE BIAS ${(v.brakeBias * 100).toFixed(1)}% FRONT`, 1);
+    } else if (code === 'KeyP') {
+      v.pitLimiter = !v.pitLimiter;
+      this.flash(v.pitLimiter ? `PIT LIMITER ON · ${PIT_KMH} KM/H` : 'PIT LIMITER OFF', 1.2);
+    } else if (code === 'KeyN') {
+      if (!v.neutral && v.speed * 3.6 > 100) { this.flash('NEUTRAL ONLY BELOW 100 KM/H', 1.2); return; }
+      v.neutral = !v.neutral;
+      this.flash(v.neutral ? 'NEUTRAL · PRESS N TO DRIVE' : 'IN GEAR', 1.2);
+    } else if (code === 'Tab') {
+      const name = this.cockpit.nextPage();
+      this.flash(`WHEEL SCREEN: ${name}`, 1);
+    }
   }
   cycleCam() {
     const order: ('cockpit' | 'chase' | 'far' | 'tcam' | 'tv')[] = mode === 'tt' || mode === 'race' ? ['cockpit', 'chase', 'far', 'tcam'] : ['tv', 'cockpit', 'chase', 'far', 'tcam'];
@@ -800,6 +829,12 @@ class Game {
     $('bestLbl').textContent = 'BEST'; $('bestTime').textContent = fmt(me.bestLap);
     $('posVal').textContent = `P${me.pos}`;
     const ahead = r.cars.find(c => c.pos === me.pos - 1);
+    const tm = this.cockpit.timing;
+    const racing = r.phase !== 'grid' && r.phase !== 'lights' && !me.finished;
+    tm.lapTime = racing ? r.time - me.lapStart : me.finished ? null : 0;
+    tm.deltaLabel = 'GAP TO CAR AHEAD'; tm.delta = ahead && racing ? r.gap(ahead, me) : null;
+    tm.lastLap = isFinite(me.lastLap) ? me.lastLap : null; tm.bestLap = isFinite(me.bestLap) ? me.bestLap : null;
+    tm.pos = me.pos; tm.cars = r.cars.length; tm.lap = lap; tm.laps = r.laps;
     $('gapVal').textContent = ahead ? `${ahead.driver.code} ${r.gap(ahead, me).toFixed(1)}s` : 'LEADING';
     // minimap dots
     for (const c of r.cars) {

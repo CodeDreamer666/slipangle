@@ -134,7 +134,7 @@ export interface RaceCar {
   lastD: number;
   finished: boolean; finishT: number;
   pos: number;           // 1-based position
-  bestLap: number; lapStart: number; lapsDone: number;
+  bestLap: number; lastLap: number; lapStart: number; lapsDone: number;
   stuckT: number; respawns: number; contacts: number;
 }
 
@@ -404,7 +404,7 @@ export class Race {
     const c: RaceCar = {
       idx: this.cars.length, driver, v, ai: isAI ? new AIDriver(this.line.style(seed), driver.pace, seed) : null,
       hint: 0, d: 0, lat: 0, spd: 0, heading: 0, trackHeading: 0, prog: 0, lastD: 0,
-      finished: false, finishT: 0, pos: this.cars.length + 1, bestLap: Infinity, lapStart: 0, lapsDone: 0,
+      finished: false, finishT: 0, pos: this.cars.length + 1, bestLap: Infinity, lastLap: Infinity, lapStart: 0, lapsDone: 0,
       stuckT: 0, respawns: 0, contacts: 0,
     };
     this.cars.push(c); this.inputs.push({ throttle: 0, brake: 1, steer: 0 });
@@ -427,7 +427,7 @@ export class Race {
       c.v.reset(g.pos, g.heading, 0);
       const q = this.T.query(g.pos.x, g.pos.z, 0);
       c.hint = q.i; c.d = g.d; c.lastD = g.d; c.lat = g.lat; c.prog = -g.back; c.spd = 0;
-      c.finished = false; c.finishT = 0; c.pos = k + 1; c.bestLap = Infinity; c.lapStart = 0; c.lapsDone = 0;
+      c.finished = false; c.finishT = 0; c.pos = k + 1; c.bestLap = Infinity; c.lastLap = Infinity; c.lapStart = 0; c.lapsDone = 0;
       c.stuckT = 0; c.respawns = 0; c.contacts = 0;
       if (c.ai) { c.ai.off = 0; c.ai.offTarget = 0; c.ai.passing = null; }
     });
@@ -488,7 +488,8 @@ export class Race {
       c.prog += dd;
       // the start line is at progress 0, so lap k ends when progress passes k laps
       while (!c.finished && c.prog >= (c.lapsDone + 1) * L) {
-        c.bestLap = Math.min(c.bestLap, this.time - c.lapStart);
+        c.lastLap = this.time - c.lapStart;
+        c.bestLap = Math.min(c.bestLap, c.lastLap);
         c.lapsDone++; c.lapStart = this.time;
         if (c.lapsDone >= this.laps) { c.finished = true; c.finishT = this.time; this.finishOrder.push(c); this.phase = 'done'; }
       }

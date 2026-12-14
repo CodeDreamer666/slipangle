@@ -122,3 +122,13 @@ input[type=range] { width: 100%; accent-color: var(--cy); }
 #raceResult .btnRow { display: flex; gap: 10px; }
 #raceResult .btnRow .btn { flex: 1; }
 @media (max-width: 700px) { #tower { top: 120px; width: 120px; font-size: 11px; } #lights i { width: 24px; height: 24px; } }
+
+/* controls list in the pause menu */
+#controls { margin-top: 14px; text-align: left; font-size: 12px; color: var(--dim); }
+#controls h3 { font-size: 12px; letter-spacing: 0.12em; margin: 0 0 6px; color: #fff; }
+#controls table { width: 100%; border-collapse: collapse; }
+#controls th { text-align: left; font-weight: 600; color: #fff; padding: 2px 6px 4px 0; }
+#controls td { padding: 2px 6px 2px 0; white-space: nowrap; }
+#controls td:first-child { color: #fff; white-space: normal; }
+#controls p { margin: 8px 0 0; }
+#pause { width: min(470px, 94vw); max-height: 92vh; overflow-y: auto; }

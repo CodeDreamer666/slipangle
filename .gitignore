@@ -15,3 +15,4 @@ src/generated/
 .smooth-test.mjs
 .gravel-test.mjs
 .tyrewall-test.mjs
+.wheel-test.mjs
