@@ -291,7 +291,7 @@ class Game {
     if (this.msgTimer > 0) { this.msgTimer -= dt; if (this.msgTimer <= 0) $('msg').textContent = ''; }
   }
 
-  /** Every 2 s: if the game ran under 50 fps, draw fewer pixels (up to about half as many each way); after a steady
+  /** Every 2 s: if the game ran under 50 fps, draw fewer pixels (down to about 63% each way); after a steady
    *  58+ fps for 6 s, go back up toward the chosen quality. Fewer pixels is the cheapest way to keep a weak GPU
    *  smooth, and a smooth frame rate matters more for driving than a sharp picture. */
   dynamicResolution(dt: number) {
@@ -307,7 +307,7 @@ class Game {
       this.resDropFps = 0;
       if (!helped) return;
     }
-    const maxLevel = Math.max(baseScaling, 1.9);
+    const maxLevel = Math.max(baseScaling, 1.6);   // at most ~63% of the pixels each way: lower looks blurry
     if (fps < 50 && this.resLevel < maxLevel - 1e-3) {
       const k = Math.min(maxLevel / this.resLevel, fps < 35 ? 1.25 : 1.12);
       this.resDropFps = fps; this.resDropK = k; this.resGoodT = 0; this.setRes(this.resLevel * k);

@@ -226,6 +226,8 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   road.albedoTexture = tex.asphaltA; road.bumpTexture = tex.asphaltN; road.metallicTexture = tex.asphaltORM;
   road.useRoughnessFromMetallicTextureGreen = true; road.useMetallnessFromMetallicTextureBlue = true; road.useAmbientOcclusionFromMetallicTextureRed = true;
   road.metallic = 1; road.roughness = 1;
+  // ground seen at a low angle mirrors the pale sky; full strength washed the far track out to a grey haze
+  road.metallicF0Factor = 0.55;
   road.bumpTexture.level = 0.8;
   const lanes = [-ROAD_HALF, -6, -4.5, -2.5, -1, 0, 1, 2.5, 4.5, 6, ROAD_HALF];
   const roadMesh = ribbon("road", scene, T, lanes.map(l => ({ lat: l, y: 0.0 })), lanes.map(l => l / 3.5), 3.5, undefined, (i, k) => {
@@ -250,7 +252,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
 
   // --------------- painted lines ---------------
   const paint = new PBRMaterial('linePaint', scene);
-  paint.albedoColor = new Color3(0.85, 0.85, 0.82); paint.metallic = 0; paint.roughness = 0.55;
+  paint.albedoColor = new Color3(0.85, 0.85, 0.82); paint.metallic = 0; paint.roughness = 0.55; paint.metallicF0Factor = 0.6;
   for (const side of [1, -1]) {
     const a = side * (ROAD_HALF - 0.12), b = side * (ROAD_HALF - 0.38);
     const m = ribbon('line', scene, T, [{ lat: side > 0 ? b : a, y: 0.006 }, { lat: side > 0 ? a : b, y: 0.006 }], [0, 1], 4);
@@ -273,7 +275,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
 
   // --------------- kerbs ---------------
   const kerbMat = new PBRMaterial('kerb', scene);
-  kerbMat.albedoTexture = kerbTexture(scene); kerbMat.metallic = 0; kerbMat.roughness = 0.5;
+  kerbMat.albedoTexture = kerbTexture(scene); kerbMat.metallic = 0; kerbMat.roughness = 0.5; kerbMat.metallicF0Factor = 0.6;
   kerbMat.bumpTexture = tex.concreteN; (kerbMat.bumpTexture as Texture).level = 0.3;
   for (const side of [1, -1]) {
     const flags = side > 0 ? T.kerbL : T.kerbR;
@@ -286,7 +288,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
 
   // --------------- gravel traps ---------------
   const gravel = new PBRMaterial('gravel', scene);
-  gravel.albedoTexture = tex.gravelA; gravel.bumpTexture = tex.gravelN; gravel.metallic = 0; gravel.roughness = 0.95;
+  gravel.albedoTexture = tex.gravelA; gravel.bumpTexture = tex.gravelN; gravel.metallic = 0; gravel.roughness = 0.95; gravel.metallicF0Factor = 0.4;
   for (const side of [1, -1]) {
     const gw = side > 0 ? T.gravelL : T.gravelR;
     const start = (i: number) => side * (ROAD_HALF + KERB_W + 0.6);
@@ -308,7 +310,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   gm.albedoTexture = tex.grassA; gm.bumpTexture = tex.grassN;
   (gm.albedoTexture as Texture).uScale = (gm.albedoTexture as Texture).vScale = G / 7;
   (gm.bumpTexture as Texture).uScale = (gm.bumpTexture as Texture).vScale = G / 7;
-  gm.metallic = 0; gm.roughness = 0.92; gm.environmentIntensity = 0.8;
+  gm.metallic = 0; gm.roughness = 0.92; gm.environmentIntensity = 0.8; gm.metallicF0Factor = 0.4;
   // macro overlay: mowing stripes + large scale colour variation (as a lightmap on UV2)
   const MT = 1024;
   const macro = new DynamicTexture('grassMacro', { width: MT, height: MT }, scene, true);
@@ -345,7 +347,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   const armco = new PBRMaterial('armco', scene);
   armco.albedoColor = new Color3(0.62, 0.64, 0.66); armco.metallic = 0.9; armco.roughness = 0.38;
   const wallMat = new PBRMaterial('wall', scene);
-  wallMat.albedoTexture = tex.concreteA; wallMat.bumpTexture = tex.concreteN; wallMat.metallic = 0; wallMat.roughness = 0.85;
+  wallMat.albedoTexture = tex.concreteA; wallMat.bumpTexture = tex.concreteN; wallMat.metallic = 0; wallMat.roughness = 0.85; wallMat.metallicF0Factor = 0.5;
   const postMat = new PBRMaterial('post', scene); postMat.albedoColor = new Color3(0.3, 0.3, 0.32); postMat.metallic = 0.8; postMat.roughness = 0.5;
   for (const side of [1, -1]) {
     const B = side > 0 ? T.barrierL : T.barrierR;
