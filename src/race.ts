@@ -15,6 +15,10 @@ const CAR_LEN = 5.6, CAR_WID = 2.0;
 const PASS_MAX = 4.5;                 // furthest a passing move may take a car from the racing line (m)
 // the steering help caps the turn rate at about this much sideways grip; keep a margin under it so the AI can still correct
 const AID_MU = 1.05 * 1.75 * Number((globalThis as any).process?.env?.AID_M || 0.94), AID_KA = 0.6 * 4.6 / 800;
+// the most sideways pull the car really holds in long fast corners (m/s^2 at full grip). The downforce sums say
+// a 200 m bend is flat out at 330 km/h, but the tyres let go well before that
+const ALAT = Number((globalThis as any).process?.env?.AI_ALAT) || 31;
+const latV = (k: number, mu: number) => k < 1e-6 ? 97 : Math.sqrt(ALAT * Math.min(1, mu / 1.84) / k);
 const aidV = (k: number) => { const den = k - AID_MU * AID_KA; return den <= 1e-6 ? 97 : Math.sqrt(AID_MU * G / den); };
 
 const wrap = (x: number, L: number) => { x %= L; if (x > L / 2) x -= L; if (x < -L / 2) x += L; return x; };
@@ -75,7 +79,7 @@ export class RacingLine {
     for (let i = 0; i < n; i++) {
       let k = 0; for (let j = -2; j <= 2; j++) k = Math.max(k, Math.abs(this.k[(i + j + n) % n]));
       const den = k - mu * KA;
-      v[i] = Math.min(den <= 1e-6 ? 97 : Math.min(97, Math.sqrt(mu * G / den)), aidV(k) * Math.sqrt(Math.min(1, mu / 1.84)));
+      v[i] = Math.min(den <= 1e-6 ? 97 : Math.min(97, Math.sqrt(mu * G / den)), aidV(k) * Math.sqrt(Math.min(1, mu / 1.84)), latV(k, mu));
     }
     // braking pass (backwards): grip left over from cornering, plus drag
     for (let pass = 0; pass < 2; pass++) for (let s = 2 * n - 1; s >= 0; s--) {
@@ -163,7 +167,7 @@ export class AIDriver {
       const dd = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) * Math.hypot(next[0] - cur[0], next[1] - cur[1]) * Math.hypot(next[0] - prev[0], next[1] - prev[1]);
       const kap = dd > 1e-6 ? Math.abs(2 * cr / dd) : 0;
       const den = kap - mu * KA;
-      const vmax = Math.min((den <= 1e-6 ? 97 : Math.sqrt(mu * G / den)) * 0.98, aidV(kap));
+      const vmax = Math.min((den <= 1e-6 ? 97 : Math.sqrt(mu * G / den)) * 0.98, aidV(kap), latV(kap, mu));
       const dec = bmu * (G + KA * vmax * vmax) * 0.8;
       vAllow = Math.min(vAllow, Math.sqrt(vmax * vmax + 2 * dec * Math.max(0, k * 2 - 6)));
       prev = cur; cur = next;

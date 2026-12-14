@@ -12,7 +12,7 @@ export class AutoDriver {
     for (let i = 0; i < n; i++) {
       let k = 0; for (let j = -4; j <= 4; j++) k = Math.max(k, Math.abs(T.curv[(i + j + n) % n]));
       const den = k - mu * kA;
-      v[i] = den <= 1e-5 ? 95 : Math.min(95, Math.sqrt(mu * g / den));
+      v[i] = Math.min(den <= 1e-5 ? 95 : Math.min(95, Math.sqrt(mu * g / den)), Math.sqrt(32 * pace / Math.max(k, 1e-6)));
     }
     // braking (backwards) and acceleration (forwards) passes, two laps to wrap around
     for (let pass = 0; pass < 2; pass++) for (let s = 2 * n - 1; s >= 0; s--) {
@@ -33,7 +33,7 @@ export class AutoDriver {
     const L = 9 + speed * 0.42;
     const s = T.sample(q.d + L);
     const ci = s.i;
-    const lat = Math.max(-3.2, Math.min(3.2, T.curv[(ci + 4) % T.n] * 500));
+    const lat = Math.max(-3.8, Math.min(3.8, T.curv[(ci + 4) % T.n] * 700));
     const tx = s.x - s.tz * lat, tz = s.z + s.tx * lat;
     const dx = tx - pos.x, dz = tz - pos.z;
     const fh = Math.atan2(fwd.x, fwd.z), th = Math.atan2(dx, dz);
