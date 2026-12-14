@@ -13,7 +13,8 @@
     "race": "rolldown tools/race-test.ts --platform node --format esm --file .race-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .race-test.mjs",
     "accel": "rolldown tools/accel-test.ts --platform node --format esm --file .accel-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .accel-test.mjs",
     "gravel": "rolldown tools/gravel-test.ts --platform node --format esm --file .gravel-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .gravel-test.mjs",
-    "smooth": "rolldown tools/smooth-test.ts --platform node --format esm --file .smooth-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .smooth-test.mjs"
+    "smooth": "rolldown tools/smooth-test.ts --platform node --format esm --file .smooth-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .smooth-test.mjs",
+    "tyrewall": "rolldown tools/tyrewall-test.ts --platform node --format esm --file .tyrewall-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .tyrewall-test.mjs"
   },
   "dependencies": {
     "@babylonjs/core": "^9.39.0",

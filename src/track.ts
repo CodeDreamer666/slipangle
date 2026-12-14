@@ -218,6 +218,34 @@ function kerbTexture(scene: Scene): DynamicTexture {
   return dt;
 }
 
+/** Tyre walls stand in front of the barrier where the gravel trap is at least 10 m deep. */
+const TYRE_DEPTH = 1.25;
+function tyreMask(T: Track, side: number) {
+  const gw = side > 0 ? T.gravelL : T.gravelR;
+  return (i: number) => gw[i] >= 10 && gw[(i + 1) % T.n] >= 10;
+}
+
+/** Invisible walls the cars hit: the barriers all round, and the front face of the tyre walls. Without the tyre one
+ *  a car drove 1.2 m into the tyres before it met the barrier behind them, and everything of the car below the tyre
+ *  tops vanished under them. */
+export function addWallColliders(scene: Scene, T: Track) {
+  for (const side of [1, -1]) {
+    const B = side > 0 ? T.barrierL : T.barrierR;
+    const wall = (name: string, lat: (i: number) => number, mat: { friction: number; restitution: number }, mask?: (i: number) => boolean) => {
+      const lo = { lat, y: -0.5 }, hi = { lat, y: 1.6 };
+      const col = ribbon(name, scene, T, side > 0 ? [lo, hi] : [hi, lo], [0, 1], 10, mask);
+      col.isVisible = false; col.isPickable = false;
+      const body = new PhysicsBody(col, PhysicsMotionType.STATIC, false, scene);
+      const shape = new PhysicsShapeMesh(col, scene);
+      shape.material = mat;
+      shape.filterMembershipMask = 4; body.shape = shape;
+    };
+    wall('barrierCol', i => side * (B[i] + 0.05), { friction: 0.35, restitution: 0.25 });
+    // tyres soak up more of a hit than the steel rail
+    wall('tyreCol', i => side * (B[i] - TYRE_DEPTH), { friction: 0.5, restitution: 0.1 }, tyreMask(T, side));
+  }
+}
+
 export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q: Quality): void {
   const meshes: Mesh[] = [];
   const casters: Mesh[] = [];
@@ -371,14 +399,8 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
       mats.push(Matrix.Compose(new Vector3(1, 1, 1), Quaternion.FromEulerAngles(0, Math.atan2(T.tx[i], T.tz[i]), 0), new Vector3(T.px[i] - T.tz[i] * lat, 0.52, T.pz[i] + T.tx[i] * lat)));
     }
     post.thinInstanceAdd(mats); post.receiveShadows = true; meshes.push(post);
-    // invisible collider wall
-    const col = ribbon('barrierCol', scene, T, side > 0 ? [{ lat: (i: number) => side * (B[i] + 0.05), y: -0.5 }, { lat: (i: number) => side * (B[i] + 0.05), y: 1.6 }] : [{ lat: (i: number) => side * (B[i] + 0.05), y: 1.6 }, { lat: (i: number) => side * (B[i] + 0.05), y: -0.5 }], [0, 1], 10);
-    col.isVisible = false;
-    const body = new PhysicsBody(col, PhysicsMotionType.STATIC, false, scene);
-    const shape = new PhysicsShapeMesh(col, scene);
-    shape.material = { friction: 0.35, restitution: 0.25 };
-    shape.filterMembershipMask = 4; body.shape = shape;
   }
+  addWallColliders(scene, T);
 
   // --------------- tyre walls in front of the barriers at gravel corners ---------------
   // drawn as a textured wall (front + top) so hundreds of metres of tyres cost a few hundred triangles
@@ -386,9 +408,9 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   twMat.albedoTexture = tyreWallTexture(scene); twMat.metallic = 0; twMat.roughness = 0.88; twMat.backFaceCulling = false;
   const topMat = new PBRMaterial('tyreTop', scene); topMat.albedoColor = new Color3(0.035, 0.035, 0.038); topMat.metallic = 0; topMat.roughness = 0.9; topMat.backFaceCulling = false;
   for (const side of [1, -1]) {
-    const B = side > 0 ? T.barrierL : T.barrierR; const gw = side > 0 ? T.gravelL : T.gravelR;
-    const mask = (i: number) => gw[i] >= 10 && gw[(i + 1) % T.n] >= 10;
-    const front = (i: number) => side * (B[i] - 1.25);
+    const B = side > 0 ? T.barrierL : T.barrierR;
+    const mask = tyreMask(T, side);
+    const front = (i: number) => side * (B[i] - TYRE_DEPTH);
     const fr = ribbon('tyreWall', scene, T, [{ lat: front, y: 0 }, { lat: front, y: 0.92 }], [0, 1], 2.56, mask);
     fr.material = twMat; fr.receiveShadows = true; meshes.push(fr); casters.push(fr);
     const top = ribbon('tyreTop', scene, T, [{ lat: front, y: 0.92 }, { lat: (i: number) => side * (B[i] - 0.05), y: 0.92 }], [0, 1], 2.56, mask);
