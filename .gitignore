@@ -11,3 +11,5 @@ src/generated/
 .handling-test.mjs
 .lap-test.mjs
 .race-test.mjs
+.accel-test.mjs
+.smooth-test.mjs

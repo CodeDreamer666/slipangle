@@ -6,6 +6,8 @@ export class Input {
   private kbSteer = 0;
   state: InputState = { throttle: 0, brake: 0, steer: 0 };
   usingPad = false;
+  /** True while the look-back key (Q or V) or the gamepad's left bumper is held. */
+  lookBack = false;
   onPress: ((code: string) => void) | null = null;
   private padPrev: boolean[] = [];
 
@@ -33,6 +35,7 @@ export class Input {
     // on the keyboard the brake wins: holding W and S together brakes cleanly instead of fighting the engine
     if (brk && thr) thr = 0;
     let steer = this.kbSteer;
+    let back = this.k('KeyQ', 'KeyV');
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (const p of pads) {
       if (!p || !p.connected) continue;
@@ -46,6 +49,7 @@ export class Input {
         steer = Math.sign(sx) * Math.pow(Math.abs(sx), 1.6);
         thr = Math.max(thr, rt, a); brk = Math.max(brk, lt, x);
       }
+      if (p.buttons[4]?.pressed) back = true; // LB held: look behind
       // buttons: 3 (Y) = restart, 9 (Start) = pause
       const map: Record<number, string> = { 3: 'KeyR', 9: 'Escape', 1: 'KeyC' };
       for (const bi of Object.keys(map).map(Number)) {
@@ -55,6 +59,7 @@ export class Input {
       }
       break;
     }
+    this.lookBack = back;
     this.state.throttle = thr; this.state.brake = brk; this.state.steer = Math.max(-1, Math.min(1, steer));
   }
   reset() { this.kbSteer = 0; this.keys.clear(); }

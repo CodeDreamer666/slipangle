@@ -58,7 +58,7 @@ export class Vehicle {
   gLong = 0; gLat = 0; gNow = 0;
   aeroF = 1; aeroR = 1; dragMul = 1; airTime = 0;
   detached = new Set<PartKey>();
-  looseBodies: { body: PhysicsBody; node: TransformNode; key: PartKey }[] = [];
+  looseBodies: { body: PhysicsBody | null; node: TransformNode; key: PartKey; t: number }[] = [];
   onImpact: ((e: ImpactInfo) => void) | null = null;
   onDetach: ((key: string, node: TransformNode) => void) | null = null;
   onScrape: ((p: Vector3, intensity: number) => void) | null = null;
@@ -66,6 +66,9 @@ export class Vehicle {
   odo = 0;
   /** parts can break off (off for AI cars in a race, so a nudge does not end their race) */
   damage = true;
+  /** How hard a hit must be to break a part off. 1 in the crash test; higher in time trial and races, where a kerb
+   *  or a small nudge should not rip a wing off. */
+  toughness = 1;
   onCarHit: ((otherIdx: number, impulse: number) => void) | null = null;
   private scrapeHold = 0;
   private velHist: Vector3[] = [];
@@ -145,7 +148,7 @@ export class Vehicle {
   }
 
   reset(pos: Vector3, heading: number, speed = 0) {
-    for (const l of this.looseBodies) l.body.dispose();
+    for (const l of this.looseBodies) l.body?.dispose();
     this.looseBodies = [];
     this.restoreParts();
     this.detached.clear();
@@ -176,6 +179,16 @@ export class Vehicle {
       if (o.quat) n.rotationQuaternion = o.quat.clone(); else { n.rotationQuaternion = null; n.rotation.copyFrom(o.rot); }
     }
     for (const w of this.vis.wheels) for (const a of w.arms) a.setEnabled(true);
+    for (const n of this.orig.keys()) n.setEnabled(true);
+  }
+
+  /** Clear away parts that broke off more than maxAge seconds ago (time trial and race), so the debris does not
+   *  lie around the track as odd floating shapes. The parts come back on the car when it is reset. */
+  tidyLooseParts(maxAge: number) {
+    for (const l of this.looseBodies) {
+      if (!l.body || this.time - l.t < maxAge) continue;
+      l.body.dispose(); l.body = null; l.node.setEnabled(false);
+    }
   }
 
   private gearFor(v: number) {
@@ -241,7 +254,7 @@ export class Vehicle {
     this.shiftTimer = Math.max(0, this.shiftTimer - dt);
     if (!this.reverse && this.shiftTimer <= 0) {
       const spinning = Math.abs(rearOmega) * CAR.wheelR > Math.abs(this.speed) * 1.25 + 3;
-      if (this.rpm > 12050 && this.gear < 8 && !spinning) { this.gear++; this.shiftTimer = 0.06; }
+      if (this.rpm > 12050 && this.gear < 8 && !spinning) { this.gear++; this.shiftTimer = 0.03; }
       // downshift on road speed, not wheel speed: a wheel that locks for a moment under braking used to drop the
       // gearbox straight to 1st, and the engine braking from 1st at speed then locked the rear wheels again
       else if (this.gear > 1 && Math.max(Math.abs(rearOmega), Math.abs(this.fwdSpeed) / CAR.wheelR) * RATIOS[this.gear - 1] * 60 / (2 * Math.PI) < 7400 && !clutchSlip) { this.gear--; this.shiftTimer = 0.05; }
@@ -249,7 +262,8 @@ export class Vehicle {
     let tEng = Math.min(640, P_MAX / Math.max(engOmega, 400));
     if (this.rpm > REV_LIMIT) tEng = 0;
     let driveT = tEng * throttle * ratio * 0.93;
-    if (this.shiftTimer > 0) driveT *= 0.15;
+    // F1 gearboxes shift without a break in drive; a short, small dip in torque is all you feel
+    if (this.shiftTimer > 0) driveT *= 0.7;
     if (throttle < 0.05 && !clutchSlip) driveT = -0.08 * 640 * ratio * Math.min(1, this.rpm / 9000);
     if (this.reverse) driveT = -Math.abs(driveT) * (throttle > 0.05 ? 1 : 0) * 0.22;
     // traction control works inside the fast wheel loop below (like ABS): it holds rear wheelspin just under the
@@ -439,10 +453,10 @@ export class Vehicle {
     for (const key of Object.keys(thr) as PartKey[]) {
       if (this.detached.has(key)) continue;
       const d = near(key);
-      if (d < 0.35 && dv * (isGround ? 0.6 : 1) > thr[key]) candidates.push([key, d]);
+      if (d < 0.35 && dv * (isGround ? 0.6 : 1) > thr[key] * this.toughness) candidates.push([key, d]);
     }
     // a really big hit shakes loose parts anywhere
-    if (dv > 8) for (const key of Object.keys(thr) as PartKey[]) if (!this.detached.has(key) && Math.random() < Math.min(0.6, (dv - 6) * 0.06)) candidates.push([key, 1]);
+    if (dv > 8 * this.toughness) for (const key of Object.keys(thr) as PartKey[]) if (!this.detached.has(key) && Math.random() < Math.min(0.6, (dv - 6 * this.toughness) * 0.06)) candidates.push([key, 1]);
     for (const [key] of candidates) this.detach(key, e.normal ?? Vector3.Up(), dv);
   }
 
@@ -498,7 +512,7 @@ export class Vehicle {
     b.setLinearVelocity(pointVel.add(kick));
     b.setAngularVelocity(new Vector3((Math.random() - 0.5) * 25, (Math.random() - 0.5) * 25, (Math.random() - 0.5) * 25));
     b.setAngularDamping(0.15); b.setLinearDamping(0.02);
-    this.looseBodies.push({ body: b, node, key });
+    this.looseBodies.push({ body: b, node, key, t: this.time });
     // aero loss
     if (key === 'frontWing' || key === 'nose') this.aeroF = 0.35;
     if (key === 'rearWing') { this.aeroR = 0.55; this.dragMul = 0.8; }
