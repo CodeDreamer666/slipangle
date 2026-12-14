@@ -63,6 +63,7 @@ export class Vehicle {
   speed = 0; fwdSpeed = 0;
   gLong = 0; gLat = 0; gNow = 0;
   aeroF = 1; aeroR = 1; dragMul = 1; airTime = 0;
+  tow = 1;   // drag share left when running in another car's slipstream (set by the race each step)
   detached = new Set<PartKey>();
   looseBodies: { body: PhysicsBody | null; node: TransformNode; key: PartKey; t: number }[] = [];
   onImpact: ((e: ImpactInfo) => void) | null = null;
@@ -289,7 +290,7 @@ export class Vehicle {
     body.applyImpulse(up.scale(-dfF * dt), pF);
     body.applyImpulse(up.scale(-dfR * dt), pR);
     const sp = this.speed;
-    if (sp > 0.1) body.applyImpulse(v.scale(-0.5 * RHO * CDA * this.dragMul * sp * dt), com);
+    if (sp > 0.1) body.applyImpulse(v.scale(-0.5 * RHO * CDA * this.dragMul * this.tow * sp * dt), com);
 
     // ---------------- wheels ----------------
     this.absActive = false;
