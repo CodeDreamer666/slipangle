@@ -1,4 +1,7 @@
-// The "Marrowdale Ring": an original, fictional 3.2 km circuit, built procedurally from a spline.
+// The circuits. The "Marrowdale Ring" is an original, fictional 4.5 km circuit built from a spline. The others follow
+// the centre lines of real circuits (src/circuitData.ts, from MIT-licensed open data) and are named by country.
+// All are built at real F1 scale: a 15 m wide road (FIA Grade 1 circuits are 12 to 15 m wide) on flat ground, with
+// kerbs, gravel traps and barriers placed from the shape of each corner.
 import {
   Scene, Mesh, Vector3, PBRMaterial, Texture, Color3, Color4, DynamicTexture, MeshBuilder, VertexData,
   StandardMaterial, Matrix, Quaternion, PhysicsAggregate, PhysicsShapeType, PhysicsBody, PhysicsMotionType,
@@ -6,10 +9,21 @@ import {
 } from '@babylonjs/core';
 import { build } from './geom';
 import { Quality } from './settings';
+import { REAL_CIRCUITS } from './circuitData';
 
-export const ROAD_HALF = 6.5;
+export const ROAD_HALF = 7.5;
 export const KERB_W = 1.4;
-export const TRACK_NAME = 'Marrowdale Ring';
+/** Layout scale: the control points below were drawn for a 3.2 km lap; 1.4 makes it 4.5 km, a real F1 length. */
+export const S = 1.4;
+const C = (x: number, z: number) => [x * S, z * S] as [number, number];
+
+export interface CircuitInfo { id: string; name: string; length: number }
+/** Every circuit in the game, the made-up one first. */
+export const CIRCUITS: CircuitInfo[] = [
+  { id: 'marrowdale', name: 'Marrowdale Ring', length: 4510 },
+  ...REAL_CIRCUITS.map(c => ({ id: c.id, name: c.name, length: c.length })),
+];
+export function circuitName(id: string) { return (CIRCUITS.find(c => c.id === id) || CIRCUITS[0]).name; }
 
 const CTRL: [number, number][] = [
   [0, 0], [0, 250], [0, 500], [0, 680], [10, 760], [60, 800], [130, 790], [170, 740], [200, 660], [260, 610], [340, 600],
@@ -21,6 +35,7 @@ const CTRL: [number, number][] = [
 export type Surface = 'road' | 'kerb' | 'grass' | 'gravel';
 
 export interface Track {
+  id: string; name: string;
   n: number;
   px: Float32Array; pz: Float32Array;   // centre line
   tx: Float32Array; tz: Float32Array;   // unit tangent
@@ -29,6 +44,16 @@ export interface Track {
   kerbL: Uint8Array; kerbR: Uint8Array;  // kerb present on left / right
   gravelL: Float32Array; gravelR: Float32Array; // gravel trap width
   barrierL: Float32Array; barrierR: Float32Array; // barrier lateral offset
+  /** How far out to each side the ground belongs to this part of the track, before another part of the circuit is
+   *  closer (capped at 120 m). Barriers, billboards and trees stay inside it. */
+  freeL: Float32Array; freeR: Float32Array;
+  /** The pit straight around the start line, as track distances (pitFrom is negative: before the line). */
+  pitFrom: number; pitTo: number; pitSide: number;
+  /** Where the crash test puts its wall: on the longest straight. */
+  crashD: number;
+  /** Middle and size of the venue. */
+  cx: number; cz: number; radius: number;
+  inPit(i: number): boolean;
   query(x: number, z: number, hint: number): { i: number; lat: number; surface: Surface; d: number };
   sample(d: number): { x: number; z: number; tx: number; tz: number; i: number };
   meshes: Mesh[];
@@ -64,8 +89,61 @@ function resample(pts: [number, number][], step: number): [number, number][] {
   return out;
 }
 
-export function buildTrackData(): Track {
-  const pts = resample(catmull(CTRL, 40), 2.0);
+/** Centre line of a real circuit: a centripetal Catmull-Rom spline through the surveyed points (they are 5 to 700 m
+ *  apart, dense in the corners), so a long sweep drawn with few points turns evenly along each piece instead of
+ *  kinking at the points. Then 2 m apart like the made-up circuit, with a light smoothing on top. */
+function realLine(pts: number[]): [number, number][] {
+  const P: [number, number][] = [];
+  for (let k = 0; k < pts.length; k += 2) P.push([pts[k], pts[k + 1]]);
+  const N = P.length, out: [number, number][] = [];
+  for (let i = 0; i < N; i++) {
+    const p0 = P[(i - 1 + N) % N], p1 = P[i], p2 = P[(i + 1) % N], p3 = P[(i + 2) % N];
+    const tj = (a: [number, number], b: [number, number]) => Math.max(1e-3, Math.sqrt(Math.hypot(b[0] - a[0], b[1] - a[1])));
+    const t0 = 0, t1 = t0 + tj(p0, p1), t2 = t1 + tj(p1, p2), t3 = t2 + tj(p2, p3);
+    const steps = Math.max(2, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 0.5));
+    for (let s = 0; s < steps; s++) {
+      const t = t1 + (t2 - t1) * s / steps;
+      const f = (k: number) => {
+        const A1 = (t1 - t) / (t1 - t0) * p0[k] + (t - t0) / (t1 - t0) * p1[k];
+        const A2 = (t2 - t) / (t2 - t1) * p1[k] + (t - t1) / (t2 - t1) * p2[k];
+        const A3 = (t3 - t) / (t3 - t2) * p2[k] + (t - t2) / (t3 - t2) * p3[k];
+        const B1 = (t2 - t) / (t2 - t0) * A1 + (t - t0) / (t2 - t0) * A2;
+        const B2 = (t3 - t) / (t3 - t1) * A2 + (t - t1) / (t3 - t1) * A3;
+        return (t2 - t) / (t2 - t1) * B1 + (t - t1) / (t2 - t1) * B2;
+      };
+      out.push([f(0), f(1)]);
+    }
+  }
+  let L = resample(out, 1.0);
+  const n = L.length;
+  for (let pass = 0; pass < 2; pass++) {
+    const sm: [number, number][] = [];
+    for (let i = 0; i < n; i++) {
+      let x = 0, z = 0;
+      for (let k = -3; k <= 3; k++) { const q = L[(i + k + n) % n]; x += q[0]; z += q[1]; }
+      sm.push([x / 7, z / 7]);
+    }
+    L = sm;
+  }
+  return resample(L, 2.0);
+}
+
+const boxSmooth = (g: Float32Array, r: number) => {
+  const n = g.length, t = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let s = 0; for (let k = -r; k <= r; k++) s += g[(i + k + n) % n]; t[i] = s / (2 * r + 1); }
+  g.set(t);
+};
+const minFilter = (g: Float32Array, r: number) => {
+  const n = g.length, t = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let m = Infinity; for (let k = -r; k <= r; k++) m = Math.min(m, g[(i + k + n) % n]); t[i] = m; }
+  return t;
+};
+
+export function buildTrackData(id = 'marrowdale'): Track {
+  const real = REAL_CIRCUITS.find(c => c.id === id);
+  if (!real) id = 'marrowdale';
+  const name = circuitName(id);
+  const pts = real ? realLine(real.pts) : resample(catmull(CTRL.map(([x, z]) => C(x, z)), 40), 2.0);
   const n = pts.length;
   const px = new Float32Array(n), pz = new Float32Array(n), tx = new Float32Array(n), tz = new Float32Array(n);
   const dist = new Float32Array(n), curv = new Float32Array(n);
@@ -84,51 +162,128 @@ export function buildTrackData(): Track {
     curv[i] = w / 12.0; // over 6 samples * 2 m
   }
   // smooth curvature
-  const sc = new Float32Array(n);
-  for (let i = 0; i < n; i++) { let s = 0; for (let k = -6; k <= 6; k++) s += curv[(i + k + n) % n]; sc[i] = s / 13; }
-  curv.set(sc);
+  boxSmooth(curv, 6);
+
+  // ---- the pit straight around the start line: as far as the road stays within 1.5 m of a straight line
+  const wrapI = (k: number) => ((k % n) + n) % n;
+  const straightFrom = (dir: number, maxSteps: number) => {
+    let best = 10;
+    for (let k = 10; k < maxSteps; k += 5) {
+      const e = wrapI(dir * k);
+      const ex = px[e] - px[0], ez = pz[e] - pz[0], el = Math.hypot(ex, ez);
+      let dev = 0;
+      for (let j = 1; j < k; j += 2) { const q = wrapI(dir * j); dev = Math.max(dev, Math.abs(((px[q] - px[0]) * ez - (pz[q] - pz[0]) * ex) / el)); }
+      if (dev > 1.5) break;
+      best = k;
+    }
+    return best * 2;
+  };
+  const fwd = straightFrom(1, Math.floor(1000 / 2)), back = straightFrom(-1, Math.floor(400 / 2));
+  // the made-up circuit keeps its hand-placed pit straight
+  const pitFrom = real ? -Math.min(back - 10, 300) : -120, pitTo = real ? Math.max(60, fwd - 40) : 640 * S;
+  const inPit = (i: number) => { const dd = dist[i] > length / 2 ? dist[i] - length : dist[i]; return dd > pitFrom && dd < pitTo; };
+
+  // ---- free room either side: how far out the ground is nearer to this part of the track than to any other part
+  const CELL = 40; const grid = new Map<number, number[]>();
+  const key = (gx: number, gz: number) => gx * 100003 + gz;
+  for (let i = 0; i < n; i += 2) {
+    const k = key(Math.floor(px[i] / CELL), Math.floor(pz[i] / CELL));
+    let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(i);
+  }
+  const nearestOther = (x: number, z: number, i0: number, minSep: number) => {
+    const gx = Math.floor(x / CELL), gz = Math.floor(z / CELL); let bd = Infinity;
+    for (let ax = -3; ax <= 3; ax++) for (let az = -3; az <= 3; az++) {
+      const a = grid.get(key(gx + ax, gz + az)); if (!a) continue;
+      for (const j of a) {
+        let sep = Math.abs(dist[j] - dist[i0]); sep = Math.min(sep, length - sep);
+        if (sep < minSep) continue;
+        const dd = (x - px[j]) ** 2 + (z - pz[j]) ** 2; if (dd < bd) bd = dd;
+      }
+    }
+    return Math.sqrt(bd);
+  };
+  const freeL = new Float32Array(n), freeR = new Float32Array(n);
+  for (let i = 0; i < n; i++) for (const side of [1, -1]) {
+    let f = 120;
+    for (let lat = 4; lat <= 120; lat += 2) {
+      const x = px[i] - tz[i] * lat * side, z = pz[i] + tx[i] * lat * side;
+      if (nearestOther(x, z, i, Math.max(150, lat * 4)) <= lat) { f = lat; break; }
+    }
+    (side > 0 ? freeL : freeR)[i] = f;
+  }
+  const capL = minFilter(freeL, 12), capR = minFilter(freeR, 12);
+
   const kerbL = new Uint8Array(n), kerbR = new Uint8Array(n);
   const gravelL = new Float32Array(n), gravelR = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const c = curv[i];
-    if (Math.abs(c) > 1 / 260) {
-      for (let k = -14; k <= 14; k++) { const j = (i + k + n) % n; kerbL[j] = 1; kerbR[j] = 1; }
+    if (Math.abs(c) > 1 / (260 * S)) {
+      for (let k = -20; k <= 20; k++) { const j = (i + k + n) % n; kerbL[j] = 1; kerbR[j] = 1; }
     }
-    if (Math.abs(c) > 1 / 200) {
+    if (Math.abs(c) > 1 / (200 * S)) {
       // gravel on the outside of the corner, extended past the exit
-      for (let k = -10; k <= 40; k++) {
-        const j = (i + k + n) % n; const w = 22;
+      for (let k = -14; k <= 56; k++) {
+        const j = (i + k + n) % n; const w = 30;
         if (c > 0) gravelR[j] = Math.max(gravelR[j], w); else gravelL[j] = Math.max(gravelL[j], w);
       }
     }
   }
-  // keep main straight / grid area clean
-  for (let i = 0; i < n; i++) if (dist[i] < 640 || dist[i] > length - 120) { gravelL[i] = gravelR[i] = 0; if (dist[i] > 20 && dist[i] < 600) kerbL[i] = kerbR[i] = 0; }
-  // smooth gravel widths so traps have soft ends
-  for (const g of [gravelL, gravelR]) {
-    const t = new Float32Array(n);
-    for (let i = 0; i < n; i++) { let s = 0; for (let k = -8; k <= 8; k++) s += g[(i + k + n) % n]; t[i] = s / 17; }
-    g.set(t);
+  // keep the pit straight and grid area clean
+  for (let i = 0; i < n; i++) if (inPit(i)) { gravelL[i] = gravelR[i] = 0; if (Math.abs(dist[i] > length / 2 ? dist[i] - length : dist[i]) > 20) kerbL[i] = kerbR[i] = 0; }
+  // never let a gravel trap reach the next part of the circuit
+  const SIDE_MIN = ROAD_HALF + KERB_W + 1.5;
+  for (let i = 0; i < n; i++) {
+    gravelL[i] = Math.min(gravelL[i], Math.max(0, capL[i] - 3 - SIDE_MIN - 6));
+    gravelR[i] = Math.min(gravelR[i], Math.max(0, capR[i] - 3 - SIDE_MIN - 6));
   }
+  // smooth gravel widths so traps have soft ends
+  boxSmooth(gravelL, 8); boxSmooth(gravelR, 8);
+  // pit buildings go on the side of the straight with more room
+  let roomL = 0, roomR = 0;
+  for (let i = 0; i < n; i++) if (inPit(i)) { roomL += Math.min(freeL[i], 90); roomR += Math.min(freeR[i], 90); }
+  const pitSide = real ? (roomR >= roomL ? -1 : 1) : -1;
   const barrierL = new Float32Array(n), barrierR = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const c = curv[i];
     // inside of a corner: limit by radius so the barrier line never folds over
     const inner = c !== 0 ? 1 / Math.abs(c) - 4 : 999;
-    let L = ROAD_HALF + KERB_W + 12 + gravelL[i];
-    let R = ROAD_HALF + KERB_W + 12 + gravelR[i];
+    let L = ROAD_HALF + KERB_W + 15 + gravelL[i];
+    let R = ROAD_HALF + KERB_W + 15 + gravelR[i];
     if (c > 0) L = Math.min(L, inner); else if (c < 0) R = Math.min(R, inner);
-    if (dist[i] > 30 && dist[i] < 640) { L = ROAD_HALF + 9; R = ROAD_HALF + 14; }
+    // on the pit straight: close on the stands' side, behind the pit lane on the pits' side
+    if (inPit(i)) { L = ROAD_HALF + (pitSide > 0 ? 19.5 : 9); R = ROAD_HALF + (pitSide > 0 ? 9 : 19.5); }
     barrierL[i] = L; barrierR[i] = R;
   }
-  for (const b of [barrierL, barrierR]) {
-    const t = new Float32Array(n);
-    for (let i = 0; i < n; i++) { let s = 0; for (let k = -10; k <= 10; k++) s += b[(i + k + n) % n]; t[i] = s / 21; }
-    b.set(t);
+  boxSmooth(barrierL, 10); boxSmooth(barrierR, 10);
+  // halfway to the next part of the circuit at most, but never onto the road
+  for (let i = 0; i < n; i++) {
+    barrierL[i] = Math.max(SIDE_MIN, Math.min(barrierL[i], capL[i] - 2));
+    barrierR[i] = Math.max(SIDE_MIN, Math.min(barrierR[i], capR[i] - 2));
   }
 
+  // ---- crash test spot: the longest straight, with room to run up and room after the wall
+  let crashD = 430 * 1;
+  if (real) {
+    let bestLen = 0, bestStart = 0, runStart = -1;
+    for (let s2 = 0; s2 < 2 * n; s2++) {
+      const i = s2 % n; const straight = Math.abs(curv[i]) < 1 / 1500;
+      if (straight && runStart < 0) runStart = s2;
+      if ((!straight || s2 === 2 * n - 1) && runStart >= 0) {
+        const len = (s2 - runStart) * 2; if (len > bestLen && len < length) { bestLen = len; bestStart = runStart; }
+        runStart = -1;
+      }
+    }
+    crashD = (bestStart * 2 + Math.max(150, Math.min(430, bestLen - 220))) % length;
+  }
+
+  // ---- venue size
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (let i = 0; i < n; i++) { x0 = Math.min(x0, px[i]); x1 = Math.max(x1, px[i]); z0 = Math.min(z0, pz[i]); z1 = Math.max(z1, pz[i]); }
+  const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, radius = Math.hypot(x1 - x0, z1 - z0) / 2;
+
   const track: Track = {
-    n, px, pz, tx, tz, dist, length, curv, kerbL, kerbR, gravelL, gravelR, barrierL, barrierR, meshes: [], shadowCasters: [],
+    id, name, n, px, pz, tx, tz, dist, length, curv, kerbL, kerbR, gravelL, gravelR, barrierL, barrierR, freeL, freeR,
+    pitFrom, pitTo, pitSide, crashD, cx, cz, radius, inPit, meshes: [], shadowCasters: [],
     query(x, z, hint) {
       let best = hint, bd = Infinity;
       const scan = (a: number, b: number) => {
@@ -148,8 +303,8 @@ export function buildTrackData(): Track {
       else if (a <= ROAD_HALF + KERB_W && (lat > 0 ? kerbL[i] : kerbR[i])) surface = 'kerb';
       else if (a <= ROAD_HALF + KERB_W) surface = 'grass';
       else if (a <= ROAD_HALF + KERB_W + (lat > 0 ? gravelL[i] : gravelR[i]) && (lat > 0 ? gravelL[i] : gravelR[i]) > 2) surface = 'gravel';
-      // tarmac run-off along the main straight
-      if (surface === 'grass' && dist[i] < 640 && dist[i] > 20 && a < ROAD_HALF + 6) surface = 'road';
+      // tarmac run-off along the pit straight
+      if (surface === 'grass' && inPit(i) && a < ROAD_HALF + 6) surface = 'road';
       return { i, lat, surface, d: dist[i] };
     },
     sample(dd) {
@@ -212,7 +367,56 @@ function kerbTexture(scene: Scene): DynamicTexture {
   return dt;
 }
 
+/** Tyre walls stand in front of the barrier where the gravel trap is at least 10 m deep. */
+const TYRE_DEPTH = 1.25;
+function tyreMask(T: Track, side: number) {
+  const gw = side > 0 ? T.gravelL : T.gravelR;
+  return (i: number) => gw[i] >= 10 && gw[(i + 1) % T.n] >= 10;
+}
+
+/** Invisible walls the cars hit: the barriers all round, and the front face of the tyre walls. Without the tyre one
+ *  a car drove 1.2 m into the tyres before it met the barrier behind them, and everything of the car below the tyre
+ *  tops vanished under them. */
+export function addWallColliders(scene: Scene, T: Track) {
+  for (const side of [1, -1]) {
+    const B = side > 0 ? T.barrierL : T.barrierR;
+    const wall = (name: string, lat: (i: number) => number, mat: { friction: number; restitution: number }, mask?: (i: number) => boolean) => {
+      const lo = { lat, y: -0.5 }, hi = { lat, y: 1.6 };
+      const col = ribbon(name, scene, T, side > 0 ? [lo, hi] : [hi, lo], [0, 1], 10, mask);
+      col.isVisible = false; col.isPickable = false;
+      const body = new PhysicsBody(col, PhysicsMotionType.STATIC, false, scene);
+      const shape = new PhysicsShapeMesh(col, scene);
+      shape.material = mat;
+      shape.filterMembershipMask = 4; body.shape = shape;
+    };
+    wall('barrierCol', i => side * (B[i] + 0.05), { friction: 0.35, restitution: 0.25 });
+    // tyres soak up more of a hit than the steel rail
+    wall('tyreCol', i => side * (B[i] - TYRE_DEPTH), { friction: 0.5, restitution: 0.1 }, tyreMask(T, side));
+  }
+}
+
+/** Where the scenery goes. The made-up circuit keeps its hand-tuned numbers; real circuits scale with their size. */
+function venue(T: Track) {
+  if (T.id === 'marrowdale') return {
+    cx: 320 * S, cz: 280 * S, G: 2600 * S, clump: [-900 * S, 1500 * S, -800 * S, 1500 * S], near: 700 * S,
+    belt: [980 * S, 1360 * S], hills: [1500 * S, 1750 * S, 2050 * S],
+  };
+  const R = T.radius;
+  return {
+    cx: T.cx, cz: T.cz, G: 2 * (R + 1100), clump: [T.cx - R - 350, T.cx + R + 350, T.cz - R - 350, T.cz + R + 350], near: R * 0.8,
+    belt: [R + 480, R + 860], hills: [R + 1100, R + 1350, R + 1650],
+  };
+}
+
+/** Puts a mesh beside the track at distance d, lat metres to the left (negative: right), turned with the road. */
+function placeBeside(m: Mesh, T: Track, d: number, lat: number, y = 0, turn = 0) {
+  const p = T.sample(d);
+  m.position.set(p.x - p.tz * lat, y, p.z + p.tx * lat);
+  m.rotation.y = Math.atan2(p.tx, p.tz) + turn;
+}
+
 export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q: Quality): void {
+  const V = venue(T);
   const meshes: Mesh[] = [];
   const casters: Mesh[] = [];
   // --------------- road ---------------
@@ -220,14 +424,16 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   road.albedoTexture = tex.asphaltA; road.bumpTexture = tex.asphaltN; road.metallicTexture = tex.asphaltORM;
   road.useRoughnessFromMetallicTextureGreen = true; road.useMetallnessFromMetallicTextureBlue = true; road.useAmbientOcclusionFromMetallicTextureRed = true;
   road.metallic = 1; road.roughness = 1;
+  // ground seen at a low angle mirrors the pale sky; full strength washed the far track out to a grey haze
+  road.metallicF0Factor = 0.55;
   road.bumpTexture.level = 0.8;
-  const lanes = [-ROAD_HALF, -4.5, -2.5, -1, 0, 1, 2.5, 4.5, ROAD_HALF];
+  const lanes = [-ROAD_HALF, -6, -4.5, -2.5, -1, 0, 1, 2.5, 4.5, 6, ROAD_HALF];
   const roadMesh = ribbon("road", scene, T, lanes.map(l => ({ lat: l, y: 0.0 })), lanes.map(l => l / 3.5), 3.5, undefined, (i, k) => {
     // rubbered racing line: darker band shifted toward the inside of corners
     const lat = lanes[k];
-    const line = Math.max(-4, Math.min(4, T.curv[i] * 900));
+    const line = Math.max(-4.6, Math.min(4.6, T.curv[i] * 1260));
     const r = Math.exp(-((lat - line) ** 2) / 5);
-    const edge = Math.abs(lat) > 5 ? 1.06 : 1;
+    const edge = Math.abs(lat) > ROAD_HALF - 1.5 ? 1.06 : 1;
     const v = (1 - 0.22 * r) * edge;
     return [v, v, v];
   });
@@ -235,7 +441,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   roadMesh.material = road; roadMesh.receiveShadows = true; meshes.push(roadMesh);
 
   // tarmac run-off beside main straight
-  const runoffMask = (s: number) => T.dist[s] > 20 && T.dist[s] < 640;
+  const runoffMask = (s: number) => T.inPit(s) && T.inPit((s + 1) % T.n) && Math.abs(T.dist[s] > T.length / 2 ? T.dist[s] - T.length : T.dist[s]) > 20;
   for (const side of [1, -1]) {
     const m = ribbon('runoff', scene, T, [{ lat: side * (ROAD_HALF), y: -0.005 }, { lat: side * (ROAD_HALF + 6), y: -0.005 }], null, 6, runoffMask);
     if (side < 0) m.flipFaces();
@@ -244,7 +450,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
 
   // --------------- painted lines ---------------
   const paint = new PBRMaterial('linePaint', scene);
-  paint.albedoColor = new Color3(0.85, 0.85, 0.82); paint.metallic = 0; paint.roughness = 0.55;
+  paint.albedoColor = new Color3(0.85, 0.85, 0.82); paint.metallic = 0; paint.roughness = 0.55; paint.metallicF0Factor = 0.6;
   for (const side of [1, -1]) {
     const a = side * (ROAD_HALF - 0.12), b = side * (ROAD_HALF - 0.38);
     const m = ribbon('line', scene, T, [{ lat: side > 0 ? b : a, y: 0.006 }, { lat: side > 0 ? a : b, y: 0.006 }], [0, 1], 4);
@@ -267,7 +473,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
 
   // --------------- kerbs ---------------
   const kerbMat = new PBRMaterial('kerb', scene);
-  kerbMat.albedoTexture = kerbTexture(scene); kerbMat.metallic = 0; kerbMat.roughness = 0.5;
+  kerbMat.albedoTexture = kerbTexture(scene); kerbMat.metallic = 0; kerbMat.roughness = 0.5; kerbMat.metallicF0Factor = 0.6;
   kerbMat.bumpTexture = tex.concreteN; (kerbMat.bumpTexture as Texture).level = 0.3;
   for (const side of [1, -1]) {
     const flags = side > 0 ? T.kerbL : T.kerbR;
@@ -280,7 +486,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
 
   // --------------- gravel traps ---------------
   const gravel = new PBRMaterial('gravel', scene);
-  gravel.albedoTexture = tex.gravelA; gravel.bumpTexture = tex.gravelN; gravel.metallic = 0; gravel.roughness = 0.95;
+  gravel.albedoTexture = tex.gravelA; gravel.bumpTexture = tex.gravelN; gravel.metallic = 0; gravel.roughness = 0.95; gravel.metallicF0Factor = 0.4;
   for (const side of [1, -1]) {
     const gw = side > 0 ? T.gravelL : T.gravelR;
     const start = (i: number) => side * (ROAD_HALF + KERB_W + 0.6);
@@ -295,14 +501,14 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   }
 
   // --------------- ground (grass) with macro variation baked into a large overlay ---------------
-  const G = 2600;
+  const G = V.G;
   const ground = MeshBuilder.CreateGround('ground', { width: G, height: G, subdivisions: 2 }, scene);
-  ground.position.set(320, -0.02, 280);
+  ground.position.set(V.cx, -0.02, V.cz);
   const gm = new PBRMaterial('grass', scene);
   gm.albedoTexture = tex.grassA; gm.bumpTexture = tex.grassN;
   (gm.albedoTexture as Texture).uScale = (gm.albedoTexture as Texture).vScale = G / 7;
   (gm.bumpTexture as Texture).uScale = (gm.bumpTexture as Texture).vScale = G / 7;
-  gm.metallic = 0; gm.roughness = 0.92; gm.environmentIntensity = 0.8;
+  gm.metallic = 0; gm.roughness = 0.92; gm.environmentIntensity = 0.8; gm.metallicF0Factor = 0.4;
   // macro overlay: mowing stripes + large scale colour variation (as a lightmap on UV2)
   const MT = 1024;
   const macro = new DynamicTexture('grassMacro', { width: MT, height: MT }, scene, true);
@@ -316,9 +522,9 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
       g.fillStyle = grd; g.fillRect(x - r, y - r, 2 * r, 2 * r);
     }
     // mowing stripes inside the circuit area
-    const toTex = (wx: number, wz: number): [number, number] => [((wx - (320 - G / 2)) / G) * MT, (1 - (wz - (280 - G / 2)) / G) * MT];
+    const toTex = (wx: number, wz: number): [number, number] => [((wx - (V.cx - G / 2)) / G) * MT, (1 - (wz - (V.cz - G / 2)) / G) * MT];
     g.save();
-    for (let k = -60; k < 60; k++) {
+    for (let k = -80; k < 80; k++) {
       const [x0] = toTex(k * 12, 0);
       g.fillStyle = k % 2 ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.10)';
       g.fillRect(x0, 0, (12 / G) * MT, MT);
@@ -339,7 +545,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   const armco = new PBRMaterial('armco', scene);
   armco.albedoColor = new Color3(0.62, 0.64, 0.66); armco.metallic = 0.9; armco.roughness = 0.38;
   const wallMat = new PBRMaterial('wall', scene);
-  wallMat.albedoTexture = tex.concreteA; wallMat.bumpTexture = tex.concreteN; wallMat.metallic = 0; wallMat.roughness = 0.85;
+  wallMat.albedoTexture = tex.concreteA; wallMat.bumpTexture = tex.concreteN; wallMat.metallic = 0; wallMat.roughness = 0.85; wallMat.metallicF0Factor = 0.5;
   const postMat = new PBRMaterial('post', scene); postMat.albedoColor = new Color3(0.3, 0.3, 0.32); postMat.metallic = 0.8; postMat.roughness = 0.5;
   for (const side of [1, -1]) {
     const B = side > 0 ? T.barrierL : T.barrierR;
@@ -363,14 +569,8 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
       mats.push(Matrix.Compose(new Vector3(1, 1, 1), Quaternion.FromEulerAngles(0, Math.atan2(T.tx[i], T.tz[i]), 0), new Vector3(T.px[i] - T.tz[i] * lat, 0.52, T.pz[i] + T.tx[i] * lat)));
     }
     post.thinInstanceAdd(mats); post.receiveShadows = true; meshes.push(post);
-    // invisible collider wall
-    const col = ribbon('barrierCol', scene, T, side > 0 ? [{ lat: (i: number) => side * (B[i] + 0.05), y: -0.5 }, { lat: (i: number) => side * (B[i] + 0.05), y: 1.6 }] : [{ lat: (i: number) => side * (B[i] + 0.05), y: 1.6 }, { lat: (i: number) => side * (B[i] + 0.05), y: -0.5 }], [0, 1], 10);
-    col.isVisible = false;
-    const body = new PhysicsBody(col, PhysicsMotionType.STATIC, false, scene);
-    const shape = new PhysicsShapeMesh(col, scene);
-    shape.material = { friction: 0.35, restitution: 0.25 };
-    shape.filterMembershipMask = 4; body.shape = shape;
   }
+  addWallColliders(scene, T);
 
   // --------------- tyre walls in front of the barriers at gravel corners ---------------
   // drawn as a textured wall (front + top) so hundreds of metres of tyres cost a few hundred triangles
@@ -378,9 +578,9 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   twMat.albedoTexture = tyreWallTexture(scene); twMat.metallic = 0; twMat.roughness = 0.88; twMat.backFaceCulling = false;
   const topMat = new PBRMaterial('tyreTop', scene); topMat.albedoColor = new Color3(0.035, 0.035, 0.038); topMat.metallic = 0; topMat.roughness = 0.9; topMat.backFaceCulling = false;
   for (const side of [1, -1]) {
-    const B = side > 0 ? T.barrierL : T.barrierR; const gw = side > 0 ? T.gravelL : T.gravelR;
-    const mask = (i: number) => gw[i] >= 10 && gw[(i + 1) % T.n] >= 10;
-    const front = (i: number) => side * (B[i] - 1.25);
+    const B = side > 0 ? T.barrierL : T.barrierR;
+    const mask = tyreMask(T, side);
+    const front = (i: number) => side * (B[i] - TYRE_DEPTH);
     const fr = ribbon('tyreWall', scene, T, [{ lat: front, y: 0 }, { lat: front, y: 0.92 }], [0, 1], 2.56, mask);
     fr.material = twMat; fr.receiveShadows = true; meshes.push(fr); casters.push(fr);
     const top = ribbon('tyreTop', scene, T, [{ lat: front, y: 0.92 }, { lat: (i: number) => side * (B[i] - 0.05), y: 0.92 }], [0, 1], 2.56, mask);
@@ -393,26 +593,33 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   (standMat.albedoTexture as Texture).uScale = 6;
   const steelMat = new PBRMaterial('steel', scene); steelMat.albedoColor = new Color3(0.55, 0.57, 0.6); steelMat.metallic = 0.9; steelMat.roughness = 0.4;
   const roofMat = new PBRMaterial('roof', scene); roofMat.albedoColor = new Color3(0.82, 0.84, 0.86); roofMat.metallic = 0.6; roofMat.roughness = 0.35;
-  const standDefs = [{ z0: 120, z1: 230, side: 1 }, { z0: 260, z1: 380, side: 1 }, { z0: 410, z1: 520, side: 1 }, { z0: 150, z1: 330, side: -1 }];
+  // the stands face the pit straight from the side away from the pits
+  const PS = T.pitSide;
+  const standDefs: { d0: number; d1: number; side: number }[] = [];
+  if (T.id === 'marrowdale') {
+    for (const [z0, z1, side] of [[120, 230, 1], [260, 380, 1], [410, 520, 1], [150, 330, -1]]) standDefs.push({ d0: z0 * S, d1: z1 * S, side });
+  } else {
+    for (let d0 = T.pitFrom + 30; d0 + 100 <= T.pitTo - 10; d0 += 190) standDefs.push({ d0, d1: Math.min(d0 + 150, T.pitTo - 10), side: -PS });
+  }
   for (const s of standDefs) {
-    const st = buildGrandstand(scene, s.z1 - s.z0, standMat, steelMat, roofMat);
-    // straight runs along +z at x≈0
-    const lat = s.side * (ROAD_HALF + 20);
-    st.position.set(-lat, 0, (s.z0 + s.z1) / 2);
-    st.rotation.y = s.side > 0 ? Math.PI : 0; // seats rise towards local +x, so the stand on the +x side needs no turn
+    const st = buildGrandstand(scene, s.d1 - s.d0, standMat, steelMat, roofMat);
+    placeBeside(st, T, (s.d0 + s.d1) / 2, s.side * (ROAD_HALF + 20), 0, s.side > 0 ? Math.PI : 0); // seats rise towards local +x
     for (const c of st.getChildMeshes() as Mesh[]) { c.receiveShadows = true; casters.push(c); }
     meshes.push(st);
   }
-  // pit building on the right side of the straight
-  const pit = buildPitBuilding(scene, 300, wallMat, roofMat);
-  pit.position.set(ROAD_HALF + 26, 0, 330);
+  // pit lane, pit wall and pit building beside the straight
+  const pitLen = T.id === 'marrowdale' ? 560 : Math.max(120, Math.min(560, T.pitTo - T.pitFrom - 60));
+  const pitMid = T.id === 'marrowdale' ? 330 * S : (T.pitFrom + T.pitTo) / 2;
+  const pit = buildPitBuilding(scene, Math.min(300, pitLen - 40), wallMat, roofMat);
+  placeBeside(pit, T, pitMid, PS * (ROAD_HALF + 26), 0, PS > 0 ? Math.PI : 0);
   for (const c of pit.getChildMeshes() as Mesh[]) { c.receiveShadows = true; casters.push(c); }
   meshes.push(pit);
   // pit wall (concrete) separating pit lane
-  const pw = MeshBuilder.CreateBox('pitWall', { width: 0.5, height: 1.1, depth: 560 }, scene);
-  pw.position.set(ROAD_HALF + 6.5, 0.55, 330); pw.material = wallMat; pw.receiveShadows = true; casters.push(pw); meshes.push(pw);
-  const pitLane = MeshBuilder.CreateGround('pitLane', { width: 12, height: 560 }, scene);
-  pitLane.position.set(ROAD_HALF + 13, -0.004, 330); pitLane.material = road; pitLane.receiveShadows = true; meshes.push(pitLane);
+  const pw = MeshBuilder.CreateBox('pitWall', { width: 0.5, height: 1.1, depth: pitLen }, scene);
+  placeBeside(pw, T, pitMid, PS * (ROAD_HALF + 6.5), 0.55); pw.material = wallMat; pw.receiveShadows = true; casters.push(pw); meshes.push(pw);
+  const pitLane = MeshBuilder.CreateGround('pitLane', { width: 12, height: pitLen }, scene);
+  placeBeside(pitLane, T, pitMid, PS * (ROAD_HALF + 13), -0.004); pitLane.material = road; pitLane.receiveShadows = true; meshes.push(pitLane);
+  pw.computeWorldMatrix(true);
   {
     const b = new PhysicsBody(pw, PhysicsMotionType.STATIC, false, scene);
     const sh = new PhysicsShapeMesh(pw, scene); sh.filterMembershipMask = 4; b.shape = sh;
@@ -426,10 +633,11 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
 
   // --------------- billboards with fictional brands ---------------
   const boards = ['KESTREL', 'VANTA LABS', 'NORTHWIND', 'HALCYON OIL', 'ORBITAL', 'SLIPANGLE'];
-  for (let k = 0; k < 14; k++) {
-    const i = Math.floor((k / 14) * T.n + 30) % T.n;
+  for (let k = 0; k < 18; k++) {
+    const i = Math.floor((k / 18) * T.n + 30) % T.n;
     const side = k % 2 ? 1 : -1;
     const B = side > 0 ? T.barrierL[i] : T.barrierR[i];
+    if ((side > 0 ? T.freeL[i] : T.freeR[i]) < B + 9) continue; // no room before the next part of the circuit
     const lat = side * (B + 3.5);
     const bb = buildBillboard(scene, boards[k % boards.length], k, steelMat);
     bb.position.set(T.px[i] - T.tz[i] * lat, 0, T.pz[i] + T.tx[i] * lat);
@@ -446,16 +654,16 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   while (placed < treeCount && tries < treeCount * 20) {
     tries++;
     // clumps: every 6th try picks a new clump centre, others scatter around the last centre
-    if (tries % 6 === 1) { cx = -900 + rnd() * 2400; cz = -800 + rnd() * 2300; }
+    if (tries % 6 === 1) { cx = V.clump[0] + rnd() * (V.clump[1] - V.clump[0]); cz = V.clump[2] + rnd() * (V.clump[3] - V.clump[2]); }
     const x = cx + (rnd() - 0.5) * 70, z = cz + (rnd() - 0.5) * 70;
-    const qy = T.query(x, z, Math.floor(rnd() * T.n));
+    const qy = T.query(x, z, nearestIdx(T, x, z));
     const i = qy.i; const B = qy.lat > 0 ? T.barrierL[i] : T.barrierR[i];
     const clearance = Math.abs(qy.lat) - B;
     if (clearance < 10) continue;
-    if (x > -50 && x < 60 && z > 60 && z < 600) continue; // keep grandstand/pit zone clear
+    if (T.inPit(i) && Math.abs(qy.lat) < 90) continue; // keep grandstand/pit zone clear
     // denser woods further out, sparse groups near the circuit
-    const far = Math.hypot(x - 320, z - 280);
-    if (far < 700 && rnd() < 0.35) continue;
+    const far = Math.hypot(x - V.cx, z - V.cz);
+    if (far < V.near && rnd() < 0.35) continue;
     const kind = Math.floor(rnd() * 3); const s = 0.8 + rnd() * 0.7;
     const h = (kind === 1 ? 16 : 13) * s;
     treeMats[kind].push(Matrix.Compose(new Vector3(h * 0.5, h, h * 0.5), Quaternion.FromEulerAngles(0, rnd() * Math.PI, 0), new Vector3(x, 0, z)));
@@ -464,8 +672,8 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   // dense forest belt around the whole venue so the horizon is never bare
   const belt = q === 'low' ? 1100 : q === 'medium' ? 1700 : 2400;
   for (let b = 0; b < belt; b++) {
-    const a = rnd() * Math.PI * 2, r = 980 + rnd() * 380;
-    const x = 320 + Math.cos(a) * r * 1.1, z = 280 + Math.sin(a) * r;
+    const a = rnd() * Math.PI * 2, r = V.belt[0] + rnd() * (V.belt[1] - V.belt[0]);
+    const x = V.cx + Math.cos(a) * r * 1.1, z = V.cz + Math.sin(a) * r;
     const kind = rnd() < 0.45 ? 1 : Math.floor(rnd() * 3); const s2 = 1.1 + rnd() * 0.8;
     const h = (kind === 1 ? 17 : 14) * s2;
     treeMats[kind].push(Matrix.Compose(new Vector3(h * 0.55, h, h * 0.55), Quaternion.FromEulerAngles(0, rnd() * Math.PI, 0), new Vector3(x, 0, z)));
@@ -481,17 +689,24 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
     meshes.push(card);
   }
   // --------------- distant hills ring ---------------
-  const hills = hillRing(scene);
+  const hills = hillRing(scene, V.cx, V.cz, V.hills);
   meshes.push(hills);
 
   // static ground collider
-  const groundCol = MeshBuilder.CreateBox('groundCol', { width: 6000, height: 2, depth: 6000 }, scene);
-  groundCol.position.set(320, -1, 280); groundCol.isVisible = false;
+  const groundCol = MeshBuilder.CreateBox('groundCol', { width: 8000, height: 2, depth: 8000 }, scene);
+  groundCol.position.set(V.cx, -1, V.cz); groundCol.isVisible = false;
   const gAgg = new PhysicsAggregate(groundCol, PhysicsShapeType.BOX, { mass: 0, friction: 0.6, restitution: 0.1 }, scene);
   gAgg.shape.filterMembershipMask = 16;
 
   for (const m of meshes) { m.freezeWorldMatrix(); m.doNotSyncBoundingInfo = true; }
   T.meshes = meshes; T.shadowCasters = casters;
+}
+
+/** Index of the centre-line point nearest to (x, z), searched over the whole circuit. */
+function nearestIdx(T: Track, x: number, z: number) {
+  let best = 0, bd = Infinity;
+  for (let i = 0; i < T.n; i += 8) { const dd = (x - T.px[i]) ** 2 + (z - T.pz[i]) ** 2; if (dd < bd) { bd = dd; best = i; } }
+  return best;
 }
 
 function mulberry(seed: number) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
@@ -512,15 +727,15 @@ function treeCard(scene: Scene): Mesh {
   return m;
 }
 
-function hillRing(scene: Scene): Mesh {
+function hillRing(scene: Scene, cx: number, cz: number, rads: number[]): Mesh {
   const pos: number[] = [], idx: number[] = [], uv: number[] = [];
-  const segs = 128, rows = 3; const cx = 320, cz = 280;
+  const segs = 128, rows = 3;
   const r = mulberry(7);
   const h: number[] = []; for (let i = 0; i < segs; i++) h.push(25 + r() * 70);
   for (let k = 0; k < 4; k++) for (let i = 0; i < segs; i++) h[i] = (h[(i - 1 + segs) % segs] + h[i] * 2 + h[(i + 1) % segs]) / 4;
   for (let i = 0; i <= segs; i++) {
     const a = (i / segs) * Math.PI * 2; const hh = h[i % segs];
-    const rads = [1500, 1750, 2050]; const ys = [-1, hh * 0.55, hh];
+    const ys = [-1, hh * 0.55, hh];
     for (let k = 0; k < rows; k++) { pos.push(cx + Math.cos(a) * rads[k], ys[k], cz + Math.sin(a) * rads[k]); uv.push(i / 8, k); }
   }
   for (let i = 0; i < segs; i++) for (let k = 0; k < rows - 1; k++) { const a = i * rows + k, b = a + 1, c = a + rows, d = c + 1; idx.push(a, b, c, b, d, c); }

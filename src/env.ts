@@ -28,13 +28,13 @@ export async function createEnv(scene: Scene, q: Quality, hdrUrl: string): Promi
   const hdr = new HDRCubeTexture(hdrUrl, scene, 128, false, true, false, true);
   hdr.rotationY = SUN_AZIMUTH;
   scene.environmentTexture = hdr;
-  scene.environmentIntensity = 1.0;
+  scene.environmentIntensity = 1.5;   // sky light without its sun is dimmer: lift it so shadows are dark but not black
   await new Promise<void>(res => { if (hdr.isReady()) res(); else hdr.onLoadObservable.addOnce(() => res()); });
 
   // Sun: direction from azimuth (rotation of the HDR) and elevation
   const dir = new Vector3(-Math.sin(SUN_AZIMUTH + 0.0) * Math.cos(SUN_ELEV), -Math.sin(SUN_ELEV), -Math.cos(SUN_AZIMUTH + 0.0) * Math.cos(SUN_ELEV));
   const sun = new DirectionalLight('sun', dir, scene);
-  sun.intensity = 4.0;
+  sun.intensity = 4.4;   // the sky light no longer carries its own sun (see tools/embed-hdr.mjs)
   sun.diffuse = new Color3(1.0, 0.86, 0.70);
   sun.position = dir.scale(-300);
   createSky(scene, dir);
@@ -54,9 +54,9 @@ export async function createEnv(scene: Scene, q: Quality, hdrUrl: string): Promi
   shadows.darkness = 0.0;
   shadows.transparencyShadow = true;
 
-  // fog blends the ground into the horizon
+  // a light fog only far away, to blend the ground into the horizon (about 5% at 1 km)
   scene.fogMode = Scene.FOGMODE_EXP2;
-  scene.fogDensity = 0.00045;
+  scene.fogDensity = 0.00022;
   scene.fogColor = new Color3(0.66, 0.72, 0.80);
 
   const env: Env = {
@@ -87,24 +87,25 @@ export async function createEnv(scene: Scene, q: Quality, hdrUrl: string): Promi
       const ip = p.imageProcessing;
       ip.toneMappingEnabled = true;
       ip.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-      ip.exposure = 1.35;
-      ip.contrast = 1.18;
+      ip.exposure = 1.45;
+      ip.contrast = 1.15;
       ip.vignetteEnabled = true; ip.vignetteWeight = 1.4; ip.vignetteStretch = 0.3;
       ip.vignetteColor = new Color4(0.0, 0.0, 0.0, 0);
       const curves = new ColorCurves();
-      curves.globalSaturation = 12;
-      curves.highlightsHue = 35; curves.highlightsDensity = 18; curves.highlightsSaturation = 20;
-      curves.shadowsHue = 210; curves.shadowsDensity = 22; curves.shadowsSaturation = 25;
+      // a little extra colour and warm highlights; no blue tint in the darks (it turned shadows grey)
+      curves.globalSaturation = 15;
+      curves.highlightsHue = 35; curves.highlightsDensity = 10; curves.highlightsSaturation = 10;
       ip.colorCurvesEnabled = true; ip.colorCurves = curves;
-      p.bloomEnabled = true;
-      p.bloomThreshold = 0.95; p.bloomWeight = q === 'low' ? 0.25 : 0.35; p.bloomKernel = q === 'low' ? 32 : 64; p.bloomScale = 0.5;
+      // glow only on really bright things (sun glints on paint and metal), not on sunlit grass, kerbs and sky,
+      // where it laid a soft milky layer over the whole picture
+      p.bloomEnabled = q !== 'low';
+      if (p.bloomEnabled) { p.bloomThreshold = 1.5; p.bloomWeight = 0.18; p.bloomKernel = 48; p.bloomScale = 0.5; }
       p.sharpenEnabled = q !== 'low';
       if (p.sharpenEnabled) { p.sharpen.edgeAmount = 0.25; p.sharpen.colorAmount = 1.0; }
       p.depthOfFieldEnabled = false;
-      p.chromaticAberrationEnabled = q === 'high';
-      if (p.chromaticAberrationEnabled) p.chromaticAberration.aberrationAmount = 1.5;
-      p.grainEnabled = q !== 'low';
-      if (p.grainEnabled) { p.grain.intensity = 1.5; p.grain.animated = true; }
+      // no film grain or colour fringes: both soften a clean picture
+      p.chromaticAberrationEnabled = false;
+      p.grainEnabled = false;
       env.pipeline = p;
     },
     setDof(on, focus = 8000) {

@@ -26,7 +26,7 @@ const gb = new PhysicsBody(ground, PhysicsMotionType.STATIC, false, scene);
 const gs = new PhysicsShapeBox(new Vector3(0, -0.5, 0), Quaternion.Identity(), new Vector3(20000, 1, 20000), scene);
 gs.filterMembershipMask = MASK.GROUND; gb.shape = gs;
 
-const T = buildTrackData();
+const T = buildTrackData(process.env.CIRCUIT);
 const t0 = performance.now();
 const line = new RacingLine(T);
 console.log(`racing line built in ${(performance.now() - t0).toFixed(0)} ms; widest ${Math.max(...Array.from(line.lat).map(Math.abs)).toFixed(1)} m from centre`);
@@ -54,7 +54,7 @@ if (!process.argv.includes('race')) {
     r.start([0]); r.phase = 'go'; r.time = 0;
     let off = 0, maxLat = 0, worstD = 0, worstV = 0;
     const lapEnds: number[] = [];
-    while (r.time < 200 && !c.finished) {
+    while (r.time < 2.5 * T.length / 50 + 20 && !c.finished) {
       r.preStep(FIXED, { throttle: 0, brake: 0, steer: 0 }); pe._step(FIXED); r.postStep(FIXED);
       if (Math.abs(c.lat) > ROAD_HALF + KERB_W) off += FIXED;
       if (Math.abs(c.lat) > maxLat) { maxLat = Math.abs(c.lat); worstD = c.d; worstV = c.spd; }
@@ -98,7 +98,7 @@ if (!process.argv.includes('solo')) {
   let prevPos = cars.map(c => c.pos);
   const posLog: string[] = [];
   const noInput: Inputs = { throttle: 0, brake: 0, steer: 0 };
-  while (race.time < laps * 75 + 30) {
+  while (race.time < laps * Math.max(75, T.length / 50) + 40) {
     const a = performance.now();
     race.preStep(FIXED, noInput); pe._step(FIXED); race.postStep(FIXED);
     stepMs += performance.now() - a; steps++;

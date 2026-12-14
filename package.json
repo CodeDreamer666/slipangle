@@ -12,7 +12,11 @@
     "lap": "rolldown tools/lap-test.ts --platform node --format esm --file .lap-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .lap-test.mjs",
     "race": "rolldown tools/race-test.ts --platform node --format esm --file .race-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .race-test.mjs",
     "accel": "rolldown tools/accel-test.ts --platform node --format esm --file .accel-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .accel-test.mjs",
-    "smooth": "rolldown tools/smooth-test.ts --platform node --format esm --file .smooth-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .smooth-test.mjs"
+    "gravel": "rolldown tools/gravel-test.ts --platform node --format esm --file .gravel-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .gravel-test.mjs",
+    "smooth": "rolldown tools/smooth-test.ts --platform node --format esm --file .smooth-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .smooth-test.mjs",
+    "tyrewall": "rolldown tools/tyrewall-test.ts --platform node --format esm --file .tyrewall-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .tyrewall-test.mjs",
+    "visuals": "rolldown tools/visuals-test.ts --platform node --format esm --file .visuals-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .visuals-test.mjs",
+    "wheel": "rolldown tools/wheel-test.ts --platform node --format esm --file .wheel-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .wheel-test.mjs"
   },
   "dependencies": {
     "@babylonjs/core": "^9.39.0",

@@ -37,7 +37,7 @@
       </div>
     </div>
   </div>
-  <div id="keysHint">W/S or ↑/↓ throttle &amp; brake · A/D steer · Q look back · R restart · C camera · Esc menu</div>
+  <div id="keysHint">W/S or ↑/↓ throttle &amp; brake · A/D steer · E boost · Q look back · R restart · C camera · Esc menu &amp; all controls</div>
 </div>
 
 <!-- Crash test HUD -->
@@ -85,12 +85,13 @@
 <div id="menu">
   <div id="brand">
     <div id="logo">SLIPANGLE</div>
-    <div id="tag">Open-wheel racing · Marrowdale Ring</div>
+    <div id="tag">Open-wheel racing</div>
   </div>
   <div id="menuBtns">
     <button class="btn primary big" id="ttBtn">Time Trial <span class="sub">One lap · beat your best</span></button>
     <button class="btn big" id="raceBtn">Race <span class="sub">You vs 19 AI · 3 laps</span></button>
     <button class="btn big" id="ctBtn">Crash Test <span class="sub">Launch it at a wall</span></button>
+    <button class="btn" id="circBtn">Circuit <span class="sub">Pick where you race</span></button>
     <div class="btnrow">
       <button class="btn ghost" id="setBtn">Settings</button>
       <button class="btn ghost" id="credBtn">Credits</button>
@@ -116,6 +117,14 @@
   <button class="btn primary" id="setClose">Done</button>
 </div>
 
+<div id="circuits" class="panel hidden">
+  <h2>Circuit</h2>
+  <div class="note">The real circuits follow the shape and length of the real ones, on flat ground.</div>
+  <div id="circList"></div>
+  <div class="note" id="circNote"></div>
+  <button class="btn ghost" id="circClose">Close</button>
+</div>
+
 <div id="credits" class="panel hidden wide">
   <h2>Credits</h2>
   <div id="creditsBody"></div>
@@ -128,6 +137,24 @@
   <button class="btn" id="restartBtn">Restart <span class="key">R</span></button>
   <button class="btn ghost" id="pauseSet">Settings</button>
   <button class="btn ghost" id="quitBtn">Main menu</button>
+  <div id="controls">
+    <h3>Controls</h3>
+    <table>
+      <tr><th></th><th>Keyboard</th><th>Gamepad</th></tr>
+      <tr><td>Throttle / brake</td><td>W / S or ↑ / ↓</td><td>RT / LT</td></tr>
+      <tr><td>Steer</td><td>A / D or ← / →</td><td>Left stick</td></tr>
+      <tr><td>Overtake boost (hold)</td><td>E or Shift</td><td>RB</td></tr>
+      <tr><td>Brake bias back / forward</td><td>[ / ]</td><td>D-pad down / up</td></tr>
+      <tr><td>Pit limiter (80 km/h)</td><td>P</td><td>D-pad left</td></tr>
+      <tr><td>Neutral on / off</td><td>N</td><td>Back</td></tr>
+      <tr><td>Wheel screen page</td><td>Tab</td><td>D-pad right</td></tr>
+      <tr><td>Look back (hold)</td><td>Q or V</td><td>LB</td></tr>
+      <tr><td>Camera</td><td>C</td><td>B</td></tr>
+      <tr><td>Restart / back on track</td><td>R</td><td>Y</td></tr>
+      <tr><td>Pause</td><td>Esc</td><td>Start</td></tr>
+    </table>
+    <p>Boost uses the battery bar on the wheel; braking fills it again.</p>
+  </div>
 </div>
 
 <div id="replayBadge" class="hidden">REPLAY</div>

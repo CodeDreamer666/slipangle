@@ -13,3 +13,7 @@ src/generated/
 .race-test.mjs
 .accel-test.mjs
 .smooth-test.mjs
+.gravel-test.mjs
+.tyrewall-test.mjs
+.wheel-test.mjs
+.visuals-test.mjs

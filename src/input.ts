@@ -8,12 +8,14 @@ export class Input {
   usingPad = false;
   /** True while the look-back key (Q or V) or the gamepad's left bumper is held. */
   lookBack = false;
+  /** True while the overtake boost is held: E or Shift, or the gamepad's right bumper. */
+  boost = false;
   onPress: ((code: string) => void) | null = null;
   private padPrev: boolean[] = [];
 
   constructor() {
     addEventListener('keydown', e => {
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) e.preventDefault();
       if (!this.keys.has(e.code)) this.onPress?.(e.code);
       this.keys.add(e.code); this.usingPad = false;
     });
@@ -36,6 +38,7 @@ export class Input {
     if (brk && thr) thr = 0;
     let steer = this.kbSteer;
     let back = this.k('KeyQ', 'KeyV');
+    let boost = this.k('KeyE', 'ShiftLeft', 'ShiftRight');
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (const p of pads) {
       if (!p || !p.connected) continue;
@@ -50,8 +53,10 @@ export class Input {
         thr = Math.max(thr, rt, a); brk = Math.max(brk, lt, x);
       }
       if (p.buttons[4]?.pressed) back = true; // LB held: look behind
-      // buttons: 3 (Y) = restart, 9 (Start) = pause
-      const map: Record<number, string> = { 3: 'KeyR', 9: 'Escape', 1: 'KeyC' };
+      if (p.buttons[5]?.pressed) boost = true; // RB held: overtake boost
+      // buttons: 3 (Y) = restart, 9 (Start) = pause, 1 (B) = camera, 8 (Back) = neutral,
+      // d-pad up / down = brake bias forward / back, d-pad left = pit limiter, d-pad right = next wheel screen
+      const map: Record<number, string> = { 3: 'KeyR', 9: 'Escape', 1: 'KeyC', 8: 'KeyN', 12: 'BracketRight', 13: 'BracketLeft', 14: 'KeyP', 15: 'Tab' };
       for (const bi of Object.keys(map).map(Number)) {
         const pr = !!p.buttons[bi]?.pressed;
         if (pr && !this.padPrev[bi]) this.onPress?.(map[bi]);
@@ -59,7 +64,7 @@ export class Input {
       }
       break;
     }
-    this.lookBack = back;
+    this.lookBack = back; this.boost = boost;
     this.state.throttle = thr; this.state.brake = brk; this.state.steer = Math.max(-1, Math.min(1, steer));
   }
   reset() { this.kbSteer = 0; this.keys.clear(); }

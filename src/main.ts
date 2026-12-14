@@ -8,11 +8,11 @@ import HavokPhysics from '@babylonjs/havok';
 import havokWasmUrl from '@babylonjs/havok/lib/esm/HavokPhysics.wasm?url';
 import { loadSettings, saveSettings, detectQuality, Quality, Settings } from './settings';
 import { createEnv, Env } from './env';
-import { buildTrackData, buildTrackVisuals, Track, ROAD_HALF, KERB_W } from './track';
+import { buildTrackData, buildTrackVisuals, Track, ROAD_HALF, KERB_W, CIRCUITS } from './track';
 import { buildCar, triangleCount, CarVisual, addCarLods, instanceCar, Livery } from './carModel';
 import { Race, RacingLine, RaceCar } from './race';
 import { DRIVERS, TEAMS } from './teams';
-import { Vehicle, Inputs } from './vehicle';
+import { Vehicle, Inputs, PIT_KMH } from './vehicle';
 import { Input } from './input';
 import { ChaseCam } from './camera';
 import { Cockpit } from './cockpit';
@@ -57,7 +57,9 @@ let pendingStart: (() => void) | null = null;
 async function boot() {
   setProgress(0.05, 'Starting physics…');
   const hkP = HavokPhysics({ locateFile: () => havokWasmUrl });
-  const T = buildTrackData();
+  const T = buildTrackData(params.get('circuit') || settings.circuit);
+  $('tag').textContent = `Open-wheel racing · ${T.name}`;
+  $('circBtn').querySelector('.sub')!.textContent = T.name;
   const tl = (u: string, noMip = false) => new Texture(u, scene, noMip, true, Texture.TRILINEAR_SAMPLINGMODE);
   const tex = {
     asphaltA: tl('./tex/asphalt_albedo.jpg'), asphaltN: tl('./tex/asphalt_normal.jpg'), asphaltORM: tl('./tex/asphalt_orm.jpg'),
@@ -115,11 +117,11 @@ class Game {
   hint = 0;
   // time trial
   lapRunning = false; lapTime = 0; lapDist = 0; lastD = 0; lapValid = true; lapCount = 0;
-  best = Infinity; bestSplits: number[] = []; curSplits: number[] = [];
+  best = Infinity; bestSplits: number[] = []; curSplits: number[] = []; lastLap = Infinity;
   // crash test
   obstacle: Obstacle = 'wall'; launchKmh = 220; props: Props | null = null;
   speedRing: number[] = []; actionZ = 0;
-  crashD = 430; crashT = 0; impactKmh = 0; peakG = 0; impacted = false; settleT = 0; obsPos = new Vector3(); obsHeading = 0;
+  crashD = 0; crashT = 0; impactKmh = 0; peakG = 0; impacted = false; settleT = 0; obsPos = new Vector3(); obsHeading = 0;
   rec: { t: number; tr: Float32Array }[] = []; recNodes: TransformNode[] = []; replayT = 0;
   stackRubber: PBRMaterial;
   camMode: 'cockpit' | 'chase' | 'tcam' | 'far' | 'tv' = settings.camera;
@@ -133,6 +135,7 @@ class Game {
 
   constructor(public scene: Scene, public env: Env, public T: Track, public car: CarVisual, public tex: { smokeTex: Texture; sparkTex: Texture; concreteN: Texture }) {
     this.vehicle = new Vehicle(scene, car, T, { steering: settings.steeringHelp, abs: settings.brakingAssist, tc: settings.tractionControl });
+    this.vehicle.brakeBias = Math.max(0.52, Math.min(0.66, Number(settings.brakeBias) || 0.58));
     this.cam = new ChaseCam(scene);
     this.cam.shakeScale = settings.cameraShake ? 1 : 0;
     this.cam.headScale = settings.headMovement ? 1 : 0;
@@ -148,6 +151,7 @@ class Game {
     this.stackRubber.albedoColor = new Color3(0.035, 0.035, 0.04); this.stackRubber.metallic = 0; this.stackRubber.roughness = 0.82;
     this.stackRubber.bumpTexture = tex.concreteN;
     try { this.sound.muted = localStorage.getItem('slipangle.mute') === '1'; } catch { /* storage blocked */ }
+    this.crashD = T.crashD;
     this.loadBest();
     this.buildMinimap();
     this.hookVehicle();
@@ -201,6 +205,7 @@ class Game {
         const p = this.car.root.position; const f = Vector3.TransformNormal(Vector3.Forward(), this.car.root.computeWorldMatrix(true));
         this.hint = this.auto.drive(p, f, v.fwdSpeed, this.hint, inp);
       } else { inp.throttle = this.input.state.throttle; inp.brake = this.input.state.brake; inp.steer = this.input.state.steer; }
+      v.boost = (mode === 'tt' || mode === 'race') && !this.autoOn && !paused && this.input.boost;
       if (mode === 'race' && this.race) this.race.preStep(FIXED, inp);
       else v.preStep(FIXED, inp);
     });
@@ -291,7 +296,7 @@ class Game {
     if (this.msgTimer > 0) { this.msgTimer -= dt; if (this.msgTimer <= 0) $('msg').textContent = ''; }
   }
 
-  /** Every 2 s: if the game ran under 50 fps, draw fewer pixels (up to about half as many each way); after a steady
+  /** Every 2 s: if the game ran under 50 fps, draw fewer pixels (down to about 63% each way); after a steady
    *  58+ fps for 6 s, go back up toward the chosen quality. Fewer pixels is the cheapest way to keep a weak GPU
    *  smooth, and a smooth frame rate matters more for driving than a sharp picture. */
   dynamicResolution(dt: number) {
@@ -307,7 +312,7 @@ class Game {
       this.resDropFps = 0;
       if (!helped) return;
     }
-    const maxLevel = Math.max(baseScaling, 1.9);
+    const maxLevel = Math.max(baseScaling, 1.6);   // at most ~63% of the pixels each way: lower looks blurry
     if (fps < 50 && this.resLevel < maxLevel - 1e-3) {
       const k = Math.min(maxLevel / this.resLevel, fps < 35 ? 1.25 : 1.12);
       this.resDropFps = fps; this.resDropK = k; this.resGoodT = 0; this.setRes(this.resLevel * k);
@@ -360,9 +365,14 @@ class Game {
       if (this.lapRunning && this.bestSplits.length > k + 1 && k > 0) {
         const bt = this.bestSplits[k] + (this.bestSplits[k + 1] - this.bestSplits[k]) * ((this.lapDist - k * 10) / 10);
         const d = this.lapTime - bt;
+        this.cockpit.timing.delta = d;
         dEl.textContent = `${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(3)}`;
         dEl.className = 'val mono ' + (d < 0 ? 'ahead' : 'behind');
-      } else { dEl.textContent = '±0.000'; dEl.className = 'val mono'; }
+      } else { dEl.textContent = '±0.000'; dEl.className = 'val mono'; this.cockpit.timing.delta = null; }
+      const tm = this.cockpit.timing;
+      tm.lapTime = this.lapRunning ? this.lapTime : null; tm.deltaLabel = 'DELTA TO BEST';
+      tm.lastLap = isFinite(this.lastLap) ? this.lastLap : null; tm.bestLap = isFinite(this.best) ? this.best : null;
+      tm.pos = null; tm.lap = this.lapRunning ? this.lapCount + 1 : null; tm.laps = null;
     } else if (mode === 'race') {
       // filled in by raceHud
     } else {
@@ -385,7 +395,28 @@ class Game {
   flash(text: string, t = 2.5) { $('msg').textContent = text; this.msgTimer = t; }
 
   // ---------------- modes
-  hideAll() { for (const id of ['menu', 'hud', 'crashPanel', 'crashResult', 'lapResult', 'settings', 'credits', 'pause', 'replayBadge', 'raceResult', 'tower', 'lights', 'posBox']) show(id, false); $('mmCars').innerHTML = ''; }
+  /** Circuit picker. Picking another circuit saves it and reloads the page, like a graphics change. */
+  openCircuits() {
+    const list = $('circList'); list.innerHTML = '';
+    for (const c of CIRCUITS) {
+      const b = document.createElement('button');
+      b.className = 'btn' + (c.id === this.T.id ? ' primary' : '');
+      b.innerHTML = `${c.name} <span class="sub">${(c.length / 1000).toFixed(2)} km${c.id === 'marrowdale' ? ' · made up' : ' · real layout'}</span>`;
+      b.onclick = () => {
+        if (c.id === this.T.id) { show('circuits', false); return; }
+        settings.circuit = c.id; saveSettings(settings);
+        $('circNote').textContent = `Loading ${c.name}…`;
+        const u = new URL(location.href); u.searchParams.delete('circuit');
+        setTimeout(() => location.replace(u.toString()), 300);
+      };
+      list.appendChild(b);
+    }
+    $('circNote').textContent = '';
+    show('circuits');
+    (list.querySelector('.primary') as HTMLButtonElement | null)?.focus();
+  }
+
+  hideAll() { for (const id of ['menu', 'circuits', 'hud', 'crashPanel', 'crashResult', 'lapResult', 'settings', 'credits', 'pause', 'replayBadge', 'raceResult', 'tower', 'lights', 'posBox']) show(id, false); $('mmCars').innerHTML = ''; }
 
   enterMenu() {
     mode = 'menu'; paused = false; timeScale = 1; this.autoOn = false;
@@ -413,7 +444,7 @@ class Game {
     const s = this.T.sample(this.T.length - 10);
     this.vehicle.reset(new Vector3(s.x, 0.03, s.z), Math.atan2(s.tx, s.tz));
     this.hint = s.i; this.lastD = this.T.length - 10;
-    this.lapRunning = false; this.lapTime = 0; this.lapDist = 0; this.lapValid = true; this.curSplits = [];
+    this.lapRunning = false; this.lapTime = 0; this.lapDist = 0; this.lapValid = true; this.curSplits = []; this.lastLap = Infinity;
     this.fx.clearSkids();
     this.cam.orbit = false; this.camMode = this.camMode === 'tv' ? settings.camera : this.camMode; this.cam.mode = this.camMode as any;
     this.cam.snap(this.car.root);
@@ -444,7 +475,7 @@ class Game {
 
   finishLap() {
     const t = this.lapTime; const valid = this.lapValid && this.vehicle.detached.size === 0;
-    this.lapCount++;
+    this.lapCount++; this.lastLap = t;
     let note = '';
     if (!valid) note = this.vehicle.detached.size ? 'Car damaged · not saved' : 'Lap invalid · not saved';
     else if (t < this.best) {
@@ -456,13 +487,15 @@ class Game {
     show('lapResult'); setTimeout(() => { if (mode === 'tt') show('lapResult', false); }, 4500);
   }
 
+  /** Best laps are kept per circuit; the made-up circuit keeps the old key so earlier best laps stay. */
+  bestKey() { return this.T.id === 'marrowdale' ? 'slipangle.best.v1' : `slipangle.best.v1.${this.T.id}`; }
   loadBest() {
     try {
-      const b = JSON.parse(localStorage.getItem('slipangle.best.v1') || 'null');
+      const b = JSON.parse(localStorage.getItem(this.bestKey()) || 'null');
       if (b && typeof b.t === 'number') { this.best = b.t; this.bestSplits = b.s || []; }
     } catch { /* ignore */ }
   }
-  saveBest() { try { localStorage.setItem('slipangle.best.v1', JSON.stringify({ t: this.best, s: this.bestSplits })); } catch { /* ignore */ } }
+  saveBest() { try { localStorage.setItem(this.bestKey(), JSON.stringify({ t: this.best, s: this.bestSplits })); } catch { /* ignore */ } }
 
   // ---------------- crash test
   enterCrashSetup() {
@@ -618,6 +651,8 @@ class Game {
     $('setBtn').onclick = () => this.openSettings();
     $('credBtn').onclick = () => { $('creditsBody').innerHTML = CREDITS_HTML; show('credits'); };
     $('credClose').onclick = () => show('credits', false);
+    $('circBtn').onclick = () => this.openCircuits();
+    $('circClose').onclick = () => { show('circuits', false); ($('circBtn') as HTMLButtonElement).focus(); };
     $('setClose').onclick = () => { show('settings', false); if (mode !== 'menu') this.resume(); };
     const spd = $<HTMLInputElement>('spd');
     spd.oninput = () => { this.launchKmh = Number(spd.value); $('spdLbl').textContent = `${spd.value} km/h`; };
@@ -641,8 +676,30 @@ class Game {
       else if (code === 'KeyC') this.cycleCam();
       else if (code === 'KeyF') { this.showFps = !this.showFps; $('fps').textContent = ''; }
       else if (code === 'Enter' && (mode === 'crashSetup')) this.launch();
+      else if (['BracketLeft', 'BracketRight', 'Minus', 'Equal', 'KeyP', 'KeyN', 'Tab'].includes(code)) this.wheelButton(code);
       else if (code === 'KeyM') { this.sound.muted = !this.sound.muted; try { localStorage.setItem('slipangle.mute', this.sound.muted ? '1' : '0'); } catch { /* storage blocked */ } }
     };
+  }
+  /** The steering wheel's buttons: brake bias, pit limiter, neutral and the screen page dial. */
+  wheelButton(code: string) {
+    if ((mode !== 'tt' && mode !== 'race') || paused || this.autoOn) return;
+    const v = this.vehicle;
+    if (code === 'BracketLeft' || code === 'BracketRight' || code === 'Minus' || code === 'Equal') {
+      const step = code === 'BracketRight' || code === 'Equal' ? 0.005 : -0.005;
+      v.brakeBias = Math.round(Math.max(0.52, Math.min(0.66, v.brakeBias + step)) * 1000) / 1000;
+      settings.brakeBias = v.brakeBias; saveSettings(settings);
+      this.flash(`BRAKE BIAS ${(v.brakeBias * 100).toFixed(1)}% FRONT`, 1);
+    } else if (code === 'KeyP') {
+      v.pitLimiter = !v.pitLimiter;
+      this.flash(v.pitLimiter ? `PIT LIMITER ON · ${PIT_KMH} KM/H` : 'PIT LIMITER OFF', 1.2);
+    } else if (code === 'KeyN') {
+      if (!v.neutral && v.speed * 3.6 > 100) { this.flash('NEUTRAL ONLY BELOW 100 KM/H', 1.2); return; }
+      v.neutral = !v.neutral;
+      this.flash(v.neutral ? 'NEUTRAL · PRESS N TO DRIVE' : 'IN GEAR', 1.2);
+    } else if (code === 'Tab') {
+      const name = this.cockpit.nextPage();
+      this.flash(`WHEEL SCREEN: ${name}`, 1);
+    }
   }
   cycleCam() {
     const order: ('cockpit' | 'chase' | 'far' | 'tcam' | 'tv')[] = mode === 'tt' || mode === 'race' ? ['cockpit', 'chase', 'far', 'tcam'] : ['tv', 'cockpit', 'chase', 'far', 'tcam'];
@@ -800,6 +857,12 @@ class Game {
     $('bestLbl').textContent = 'BEST'; $('bestTime').textContent = fmt(me.bestLap);
     $('posVal').textContent = `P${me.pos}`;
     const ahead = r.cars.find(c => c.pos === me.pos - 1);
+    const tm = this.cockpit.timing;
+    const racing = r.phase !== 'grid' && r.phase !== 'lights' && !me.finished;
+    tm.lapTime = racing ? r.time - me.lapStart : me.finished ? null : 0;
+    tm.deltaLabel = 'GAP TO CAR AHEAD'; tm.delta = ahead && racing ? r.gap(ahead, me) : null;
+    tm.lastLap = isFinite(me.lastLap) ? me.lastLap : null; tm.bestLap = isFinite(me.bestLap) ? me.bestLap : null;
+    tm.pos = me.pos; tm.cars = r.cars.length; tm.lap = lap; tm.laps = r.laps;
     $('gapVal').textContent = ahead ? `${ahead.driver.code} ${r.gap(ahead, me).toFixed(1)}s` : 'LEADING';
     // minimap dots
     for (const c of r.cars) {
@@ -837,7 +900,7 @@ class Game {
     const lead = sorted[0];
     const fastest = sorted.reduce((m, c) => (c.bestLap < m.bestLap ? c : m), sorted[0]);
     $('raceResTitle').textContent = me.pos === 1 ? 'You won!' : `You finished P${me.pos}`;
-    $('raceResNote').textContent = `${r.laps} laps of Marrowdale Ring · fastest lap ${fastest.driver.name} ${fmt(fastest.bestLap)}`;
+    $('raceResNote').textContent = `${r.laps} laps of ${this.T.name} · fastest lap ${fastest.driver.name} ${fmt(fastest.bestLap)}`;
     let html = '';
     for (const c of sorted) {
       const time = c === lead ? fmt(c.finishT) : c.finished ? `+${(c.finishT - lead.finishT).toFixed(3)}` : 'running';

@@ -18,6 +18,14 @@ const P_MAX = 746000;           // 1000 hp
 const RATIOS = [14.5, 11.3, 9.3, 8.0, 6.95, 6.1, 5.45, 4.88];
 const REV_LIMIT = 12400;
 const CLA = 4.6, CDA = 1.30, FRONT_AERO = 0.44;
+/** Default brake bias, the share of braking on the front axle. */
+export const BIAS_DEF = 0.58;
+/** Overtake boost: extra power from the battery, and how many seconds a full battery lasts. */
+const ERS_KW = 120, ERS_SECS = 20;
+/** Pit lane speed limit. */
+export const PIT_KMH = 80;
+/** Total brake torque over one front and one rear wheel (N·m). */
+const BRAKE_T = 8400;
 const MU0 = 1.75, ALPHA_P = 0.095, KAPPA_P = 0.10;
 // rear tyres are much wider than the fronts on an F1 car (405 vs 305 mm): a bit more grip and a stiffer slip curve.
 // Without this the car is neutral-to-oversteer, so a full keyboard steer input made the rear step out and the car snaked.
@@ -25,7 +33,13 @@ const REAR_MU = 1.08, ALPHA_PR = 0.085;
 const MF_B = 1.10, MF_C = 1.85, MF_E = 0.15;
 const L_REST = 0.12;
 const SURF_MU: Record<Surface, number> = { road: 1, kerb: 0.94, grass: 0.58, gravel: 0.42 };
-const SURF_DRAG: Record<Surface, number> = { road: 0, kerb: 0, grass: 250, gravel: 1700 };
+// Extra rolling drag per wheel off the road, in newtons: a fixed part plus a part that grows with speed, up to a cap.
+// Gravel slows a fast car hard (about 1 g) but still lets a car crawl out under power, at up to about 35 km/h, like
+// real F1 gravel traps. (A fixed 1700 N per wheel used to be more than the rear tyres could push on gravel, so a car
+// that stopped in a trap could never drive out.)
+const SURF_DRAG: Record<Surface, [number, number, number]> = {
+  road: [0, 0, 0], kerb: [0, 0, 0], grass: [250, 0, 250], gravel: [140, 62, 1800],
+};
 
 function mf(s: number) { const bs = MF_B * s; return Math.sin(MF_C * Math.atan(bs - MF_E * (bs - Math.atan(bs)))); }
 
@@ -57,6 +71,22 @@ export class Vehicle {
   speed = 0; fwdSpeed = 0;
   gLong = 0; gLat = 0; gNow = 0;
   aeroF = 1; aeroR = 1; dragMul = 1; airTime = 0;
+  tow = 1;   // drag share left when running in another car's slipstream (set by the race each step)
+  // --- the steering wheel's controls (player car) ---
+  /** Front share of the braking force, like the BB dial on a real wheel (0.52 to 0.66). */
+  brakeBias = BIAS_DEF;
+  /** Battery charge for the overtake boost, 0 to 1. Filled by braking, used while boost is held. */
+  ers = 1;
+  /** Boost asked for (the overtake button is held). */
+  boost = false;
+  /** Boost actually giving power this step. */
+  boostOn = false;
+  /** Pit lane speed limiter: holds the car at 80 km/h. */
+  pitLimiter = false;
+  /** Gearbox in neutral: the engine revs freely and drives nothing. */
+  neutral = false;
+  /** Tyre surface temperatures in °C (FR, FL, RR, RL): a simple estimate from tyre slip and speed, for the screen. */
+  tyreT = [70, 70, 70, 70];
   detached = new Set<PartKey>();
   looseBodies: { body: PhysicsBody | null; node: TransformNode; key: PartKey; t: number }[] = [];
   onImpact: ((e: ImpactInfo) => void) | null = null;
@@ -71,6 +101,7 @@ export class Vehicle {
   toughness = 1;
   onCarHit: ((otherIdx: number, impulse: number) => void) | null = null;
   private scrapeHold = 0;
+  private nRpm = 4000;
   private velHist: Vector3[] = [];
   private shapes: { key: PartKey; shape: PhysicsShape; pos: Vector3; ext: Vector3 }[] = [];
   private ray = new PhysicsRaycastResult();
@@ -166,6 +197,8 @@ export class Vehicle {
     this.body.setAngularVelocity(Vector3.Zero());
     for (const w of this.wheels) { w.omega = speed / w.R; w.attached = true; w.comp = 0.016; w.brakeScale = 1; }
     this.gear = speed > 0 ? this.gearFor(speed) : 1; this.reverse = false; this.steer = 0;
+    this.ers = 1; this.boost = this.boostOn = false; this.pitLimiter = false; this.neutral = false;
+    this.tyreT = [70, 70, 70, 70];
     this.velHist = [];
     this.lastImpactT = -1;
     this.scene.onAfterPhysicsObservable.addOnce(() => { this.body.disablePreStep = true; });
@@ -214,6 +247,8 @@ export class Vehicle {
 
     // ---------------- input processing & aids ----------------
     let throttle = inp.throttle, brake = inp.brake;
+    // pit limiter: no power above the limit, and fading in just below it so the speed settles there
+    if (this.pitLimiter) throttle = Math.min(throttle, Math.max(0, (PIT_KMH / 3.6 - this.fwdSpeed) * 0.8));
     if (this.reverse) { const t = throttle; throttle = brake; brake = t; if (inp.throttle > 0.1 && Math.abs(this.fwdSpeed) < 1) this.reverse = false; }
     else if (!inp.noReverse && inp.brake > 0.5 && inp.throttle < 0.1 && Math.abs(this.fwdSpeed) < 0.6) { this.revHold += dt; if (this.revHold > 0.35) this.reverse = true; }
     else this.revHold = 0;
@@ -259,13 +294,24 @@ export class Vehicle {
       // gearbox straight to 1st, and the engine braking from 1st at speed then locked the rear wheels again
       else if (this.gear > 1 && Math.max(Math.abs(rearOmega), Math.abs(this.fwdSpeed) / CAR.wheelR) * RATIOS[this.gear - 1] * 60 / (2 * Math.PI) < 7400 && !clutchSlip) { this.gear--; this.shiftTimer = 0.05; }
     }
-    let tEng = Math.min(640, P_MAX / Math.max(engOmega, 400));
+    // overtake boost: extra power while the battery lasts; braking (and a little lifting off) charges it back up
+    this.boostOn = this.boost && this.ers > 0 && throttle > 0.3 && !this.reverse && !this.neutral && this.fwdSpeed > 3;
+    if (this.boostOn) this.ers = Math.max(0, this.ers - dt / ERS_SECS);
+    else if (brake > 0.05 && this.fwdSpeed > 8) this.ers = Math.min(1, this.ers + dt * brake / 14);
+    else if (throttle < 0.05 && this.fwdSpeed > 20) this.ers = Math.min(1, this.ers + dt / 90);
+    let tEng = Math.min(this.boostOn ? 760 : 640, (P_MAX + (this.boostOn ? ERS_KW * 1000 : 0)) / Math.max(engOmega, 400));
     if (this.rpm > REV_LIMIT) tEng = 0;
     let driveT = tEng * throttle * ratio * 0.93;
     // F1 gearboxes shift without a break in drive; a short, small dip in torque is all you feel
     if (this.shiftTimer > 0) driveT *= 0.7;
     if (throttle < 0.05 && !clutchSlip) driveT = -0.08 * 640 * ratio * Math.min(1, this.rpm / 9000);
     if (this.reverse) driveT = -Math.abs(driveT) * (throttle > 0.05 ? 1 : 0) * 0.22;
+    if (this.neutral && !this.reverse) {
+      // nothing goes to the wheels; the engine revs up and down freely with the throttle
+      driveT = 0;
+      this.nRpm += ((4000 + throttle * 8000) - this.nRpm) * Math.min(1, dt * (throttle > 0.05 ? 5 : 2.5));
+      this.rpm = this.nRpm;
+    } else this.nRpm = this.rpm;
     // traction control works inside the fast wheel loop below (like ABS): it holds rear wheelspin just under the
     // tyre's peak, less when the tyre is also holding the car sideways. (The old one cut power in big steps and only
     // looked at forward spin, so launches were slow and W+A out of a slow corner could still spin the car.)
@@ -283,7 +329,7 @@ export class Vehicle {
     body.applyImpulse(up.scale(-dfF * dt), pF);
     body.applyImpulse(up.scale(-dfR * dt), pR);
     const sp = this.speed;
-    if (sp > 0.1) body.applyImpulse(v.scale(-0.5 * RHO * CDA * this.dragMul * sp * dt), com);
+    if (sp > 0.1) body.applyImpulse(v.scale(-0.5 * RHO * CDA * this.dragMul * this.tow * sp * dt), com);
 
     // ---------------- wheels ----------------
     this.absActive = false;
@@ -333,7 +379,7 @@ export class Vehicle {
       mu = Math.max(1.15, Math.min(1.95, mu)) * SURF_MU[wh.surface] * (wh.front ? 1 : REAR_MU);
       const aP = wh.front ? ALPHA_P : ALPHA_PR;
       // brakes
-      const bMax = wh.front ? 4900 : 3500;
+      const bMax = BRAKE_T * (wh.front ? this.brakeBias : 1 - this.brakeBias);
       let bT = brake * bMax;
       // ABS works inside the fast wheel loop below (about 1200 times a second). It holds each wheel's braking slip
       // just under the tyre's peak, and lower when the tyre is also needed for cornering, so the car still turns
@@ -375,8 +421,15 @@ export class Vehicle {
       if (absCut > 0 && brake > 0.1) this.absActive = true;
       const Fx = sFx / N, Fy = this.dbgNoLat ? 0 : sFy / N;
       wh.fx = Fx; wh.fy = Fy;
+      // tyre temperature for the screen: heated by the power lost in sliding plus a little rolling, cooled by the air
+      const slipP = Math.abs(Fx * (wh.omega * wh.R - vLong)) + Math.abs(Fy * vLat);
+      const ti = this.wheels.indexOf(wh);
+      const tt = this.tyreT[ti];
+      this.tyreT[ti] = tt + dt * ((slipP + 0.02 * Fz * Math.abs(vLong)) / 2600 - (tt - 30) * (0.02 + Math.abs(vLong) * 0.0012));
       // rolling / surface drag
-      const roll = (0.012 * Fz + SURF_DRAG[wh.surface]) * Math.sign(vLong) * Math.min(1, Math.abs(vLong));
+      const [d0, d1, dMax] = SURF_DRAG[wh.surface];
+      const surfDrag = Math.min(dMax, d0 + d1 * Math.abs(vLong));
+      const roll = (0.012 * Fz + surfDrag) * Math.sign(vLong) * Math.min(1, Math.abs(vLong));
       const F = wf.scale(Fx - roll).add(wr.scale(Fy)).add(n.scale(Fz));
       body.applyImpulse(F.scale(dt), cp);
       wh.angle += wh.omega * dt;

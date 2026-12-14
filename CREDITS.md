@@ -1,6 +1,6 @@
 # Slipangle – credits and asset list
 
-Slipangle is an original game. The game name, the Marrowdale Ring circuit, the teams (Kestrel, Halvorsen, Orbita, Meridian, Vanta Labs, Northwind, Cascade, Talvik, Aurelio, Rhone) and the sponsor names on the cars, garages and billboards (Kestrel, Vanta Labs, Northwind, Halcyon Oil, Orbital) are all made up. No real series, team, driver, sponsor, logo or circuit is used. No model, texture, sound or UI from any commercial racing game is used.
+Slipangle is an original game. The game name, the Marrowdale Ring circuit, the teams (Kestrel, Halvorsen, Orbita, Meridian, Vanta Labs, Northwind, Cascade, Talvik, Aurelio, Rhone) and the sponsor names on the cars, garages and billboards (Kestrel, Vanta Labs, Northwind, Halcyon Oil, Orbital) are all made up. No real series, team, driver, sponsor or logo is used. Five real circuit layouts are used (below); they are named only by country, with no circuit names, logos or marks. No model, texture, sound or UI from any commercial racing game is used.
 
 ## Third-party assets (shipped in the game)
 
@@ -9,6 +9,10 @@ Slipangle is an original game. The game name, the Marrowdale Ring circuit, the t
 | "Spruit Sunrise" HDRI, 1K (sky lighting and reflections) | `assets/skyHdr-*.js` (the HDR file embedded as base64; source copy in `assets/spruit_sunrise_1k.hdr`) | https://polyhaven.com/a/spruit_sunrise (downloaded from the identical copy in the three.js repository: https://github.com/mrdoob/three.js/blob/dev/examples/textures/equirectangular/spruit_sunrise_1k.hdr) | Greg Zaal | CC0 1.0 (public domain) |
 
 CC0 needs no credit; the author is still named in the in-game Credits screen.
+
+| Real circuit centre lines: Italy, Belgium, Great Britain, Austria, Bahrain | `src/circuitData.ts` (made from `tools/circuits/*.geojson` by `tools/import-circuits.py`) | https://github.com/bacinger/f1-circuits | Tomislav Bacinger | MIT (`tools/circuits/LICENSE.md`) |
+
+MIT needs its copyright notice and licence text kept with copies. Both are in `tools/circuits/LICENSE.md` and in the in-game Credits screen. Only the shape of each circuit is used. The data's README says the first lines were traced on a public Google My Maps map; that source cannot be checked here. Elevation, track width, kerbs, run-off, barriers and buildings are not from the data and are not real.
 
 ## Made for this game (no third-party source)
 
