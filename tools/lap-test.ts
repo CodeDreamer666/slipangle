@@ -23,7 +23,7 @@ const mk = (n: string) => new Mesh(n, scene);
 const wheels = [0, 1, 2, 3].map(i => { const pivot = new TransformNode('p' + i, scene); const spin = new TransformNode('s' + i, scene); spin.parent = pivot; return { pivot, spin, meshes: [], arms: [], front: i < 2, left: i % 2 === 1 }; });
 const root = mk('car');
 const vis: any = { root, body: mk('body'), nose: mk('nose'), frontWing: mk('fw'), rearWing: mk('rw'), wheels, mats: {}, allMeshes: [] };
-const T = buildTrackData();
+const T = buildTrackData(process.env.CIRCUIT);
 const aidsOn = !process.argv.includes('noaids');
 // 'holdw': keep W held while braking too (W+S together), as a player mashing keys might
 const holdW = process.argv.includes('holdw');

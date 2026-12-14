@@ -15,7 +15,7 @@ const ground = new TransformNode('ground', scene);
 const gb = new PhysicsBody(ground, PhysicsMotionType.STATIC, false, scene);
 const gs = new PhysicsShapeBox(new Vector3(0, -0.5, 0), Quaternion.Identity(), new Vector3(20000, 1, 20000), scene);
 gs.filterMembershipMask = MASK.GROUND; gb.shape = gs;
-const T = buildTrackData();
+const T = buildTrackData(process.env.CIRCUIT);
 addWallColliders(scene, T);
 const mk = (n: string) => new Mesh(n, scene);
 const wheels = [0, 1, 2, 3].map(i => { const pivot = new TransformNode('p' + i, scene); const spin = new TransformNode('s' + i, scene); spin.parent = pivot; return { pivot, spin, meshes: [], arms: [], front: i < 2, left: i % 2 === 1 }; });

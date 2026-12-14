@@ -14,12 +14,14 @@ export interface Settings {
   camera: 'cockpit' | 'chase' | 'far' | 'tcam';
   /** Brake bias the player set with the wheel's BB buttons (front share). */
   brakeBias: number;
+  /** Circuit id (see CIRCUITS in track.ts). */
+  circuit: string;
 }
 
 const KEY = 'slipangle.settings.v1';
 
 export function loadSettings(): Settings {
-  const def: Settings = { quality: 'auto', steeringHelp: true, brakingAssist: true, tractionControl: true, cameraShake: false, headMovement: true, camera: 'cockpit', brakeBias: 0.58 };
+  const def: Settings = { quality: 'auto', steeringHelp: true, brakingAssist: true, tractionControl: true, cameraShake: false, headMovement: true, camera: 'cockpit', brakeBias: 0.58, circuit: 'marrowdale' };
   try { return { ...def, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return def; }
 }
 export function saveSettings(s: Settings) { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* ignore */ } }

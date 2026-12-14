@@ -11,7 +11,8 @@ npm run build      # static game in dist/ (upload the contents of dist/ to Crazy
 `dist/` in this folder is a ready build.
 
 ## Play
-- Time Trial: one lap of the Marrowdale Ring, best lap saved in the browser. R restarts instantly.
+- Circuits: the made-up Marrowdale Ring plus five real layouts named by country (Circuit button in the menu, or `?circuit=italy|belgium|britain|austria|bahrain`).
+- Time Trial: one lap of the chosen circuit, best lap saved in the browser. R restarts instantly.
 - Crash Test: pick wall, tyre barrier or ramp and a speed, then watch the crash (impact speed and peak G shown).
 - Keys: W/S or arrows, A/D steer, R restart, C camera, M mute, F fps counter, Esc menu. Gamepad supported.
 - Graphics Low / Medium / High are picked from the GPU; change them in Settings. Add `?q=low|medium|high` to force one and `?fps` to show the fps counter.

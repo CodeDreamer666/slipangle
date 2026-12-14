@@ -132,3 +132,6 @@ input[type=range] { width: 100%; accent-color: var(--cy); }
 #controls td:first-child { color: #fff; white-space: normal; }
 #controls p { margin: 8px 0 0; }
 #pause { width: min(470px, 94vw); max-height: 92vh; overflow-y: auto; }
+
+#circList { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+#circList .btn { text-align: left; }

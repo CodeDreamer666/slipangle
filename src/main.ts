@@ -8,7 +8,7 @@ import HavokPhysics from '@babylonjs/havok';
 import havokWasmUrl from '@babylonjs/havok/lib/esm/HavokPhysics.wasm?url';
 import { loadSettings, saveSettings, detectQuality, Quality, Settings } from './settings';
 import { createEnv, Env } from './env';
-import { buildTrackData, buildTrackVisuals, Track, ROAD_HALF, KERB_W } from './track';
+import { buildTrackData, buildTrackVisuals, Track, ROAD_HALF, KERB_W, CIRCUITS } from './track';
 import { buildCar, triangleCount, CarVisual, addCarLods, instanceCar, Livery } from './carModel';
 import { Race, RacingLine, RaceCar } from './race';
 import { DRIVERS, TEAMS } from './teams';
@@ -57,7 +57,9 @@ let pendingStart: (() => void) | null = null;
 async function boot() {
   setProgress(0.05, 'Starting physics…');
   const hkP = HavokPhysics({ locateFile: () => havokWasmUrl });
-  const T = buildTrackData();
+  const T = buildTrackData(params.get('circuit') || settings.circuit);
+  $('tag').textContent = `Open-wheel racing · ${T.name}`;
+  $('circBtn').querySelector('.sub')!.textContent = T.name;
   const tl = (u: string, noMip = false) => new Texture(u, scene, noMip, true, Texture.TRILINEAR_SAMPLINGMODE);
   const tex = {
     asphaltA: tl('./tex/asphalt_albedo.jpg'), asphaltN: tl('./tex/asphalt_normal.jpg'), asphaltORM: tl('./tex/asphalt_orm.jpg'),
@@ -119,7 +121,7 @@ class Game {
   // crash test
   obstacle: Obstacle = 'wall'; launchKmh = 220; props: Props | null = null;
   speedRing: number[] = []; actionZ = 0;
-  crashD = 430; crashT = 0; impactKmh = 0; peakG = 0; impacted = false; settleT = 0; obsPos = new Vector3(); obsHeading = 0;
+  crashD = 0; crashT = 0; impactKmh = 0; peakG = 0; impacted = false; settleT = 0; obsPos = new Vector3(); obsHeading = 0;
   rec: { t: number; tr: Float32Array }[] = []; recNodes: TransformNode[] = []; replayT = 0;
   stackRubber: PBRMaterial;
   camMode: 'cockpit' | 'chase' | 'tcam' | 'far' | 'tv' = settings.camera;
@@ -149,6 +151,7 @@ class Game {
     this.stackRubber.albedoColor = new Color3(0.035, 0.035, 0.04); this.stackRubber.metallic = 0; this.stackRubber.roughness = 0.82;
     this.stackRubber.bumpTexture = tex.concreteN;
     try { this.sound.muted = localStorage.getItem('slipangle.mute') === '1'; } catch { /* storage blocked */ }
+    this.crashD = T.crashD;
     this.loadBest();
     this.buildMinimap();
     this.hookVehicle();
@@ -392,7 +395,28 @@ class Game {
   flash(text: string, t = 2.5) { $('msg').textContent = text; this.msgTimer = t; }
 
   // ---------------- modes
-  hideAll() { for (const id of ['menu', 'hud', 'crashPanel', 'crashResult', 'lapResult', 'settings', 'credits', 'pause', 'replayBadge', 'raceResult', 'tower', 'lights', 'posBox']) show(id, false); $('mmCars').innerHTML = ''; }
+  /** Circuit picker. Picking another circuit saves it and reloads the page, like a graphics change. */
+  openCircuits() {
+    const list = $('circList'); list.innerHTML = '';
+    for (const c of CIRCUITS) {
+      const b = document.createElement('button');
+      b.className = 'btn' + (c.id === this.T.id ? ' primary' : '');
+      b.innerHTML = `${c.name} <span class="sub">${(c.length / 1000).toFixed(2)} km${c.id === 'marrowdale' ? ' · made up' : ' · real layout'}</span>`;
+      b.onclick = () => {
+        if (c.id === this.T.id) { show('circuits', false); return; }
+        settings.circuit = c.id; saveSettings(settings);
+        $('circNote').textContent = `Loading ${c.name}…`;
+        const u = new URL(location.href); u.searchParams.delete('circuit');
+        setTimeout(() => location.replace(u.toString()), 300);
+      };
+      list.appendChild(b);
+    }
+    $('circNote').textContent = '';
+    show('circuits');
+    (list.querySelector('.primary') as HTMLButtonElement | null)?.focus();
+  }
+
+  hideAll() { for (const id of ['menu', 'circuits', 'hud', 'crashPanel', 'crashResult', 'lapResult', 'settings', 'credits', 'pause', 'replayBadge', 'raceResult', 'tower', 'lights', 'posBox']) show(id, false); $('mmCars').innerHTML = ''; }
 
   enterMenu() {
     mode = 'menu'; paused = false; timeScale = 1; this.autoOn = false;
@@ -463,13 +487,15 @@ class Game {
     show('lapResult'); setTimeout(() => { if (mode === 'tt') show('lapResult', false); }, 4500);
   }
 
+  /** Best laps are kept per circuit; the made-up circuit keeps the old key so earlier best laps stay. */
+  bestKey() { return this.T.id === 'marrowdale' ? 'slipangle.best.v1' : `slipangle.best.v1.${this.T.id}`; }
   loadBest() {
     try {
-      const b = JSON.parse(localStorage.getItem('slipangle.best.v1') || 'null');
+      const b = JSON.parse(localStorage.getItem(this.bestKey()) || 'null');
       if (b && typeof b.t === 'number') { this.best = b.t; this.bestSplits = b.s || []; }
     } catch { /* ignore */ }
   }
-  saveBest() { try { localStorage.setItem('slipangle.best.v1', JSON.stringify({ t: this.best, s: this.bestSplits })); } catch { /* ignore */ } }
+  saveBest() { try { localStorage.setItem(this.bestKey(), JSON.stringify({ t: this.best, s: this.bestSplits })); } catch { /* ignore */ } }
 
   // ---------------- crash test
   enterCrashSetup() {
@@ -625,6 +651,8 @@ class Game {
     $('setBtn').onclick = () => this.openSettings();
     $('credBtn').onclick = () => { $('creditsBody').innerHTML = CREDITS_HTML; show('credits'); };
     $('credClose').onclick = () => show('credits', false);
+    $('circBtn').onclick = () => this.openCircuits();
+    $('circClose').onclick = () => { show('circuits', false); ($('circBtn') as HTMLButtonElement).focus(); };
     $('setClose').onclick = () => { show('settings', false); if (mode !== 'menu') this.resume(); };
     const spd = $<HTMLInputElement>('spd');
     spd.oninput = () => { this.launchKmh = Number(spd.value); $('spdLbl').textContent = `${spd.value} km/h`; };
@@ -872,7 +900,7 @@ class Game {
     const lead = sorted[0];
     const fastest = sorted.reduce((m, c) => (c.bestLap < m.bestLap ? c : m), sorted[0]);
     $('raceResTitle').textContent = me.pos === 1 ? 'You won!' : `You finished P${me.pos}`;
-    $('raceResNote').textContent = `${r.laps} laps of Marrowdale Ring · fastest lap ${fastest.driver.name} ${fmt(fastest.bestLap)}`;
+    $('raceResNote').textContent = `${r.laps} laps of ${this.T.name} · fastest lap ${fastest.driver.name} ${fmt(fastest.bestLap)}`;
     let html = '';
     for (const c of sorted) {
       const time = c === lead ? fmt(c.finishT) : c.finished ? `+${(c.finishT - lead.finishT).toFixed(3)}` : 'running';
