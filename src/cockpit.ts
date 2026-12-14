@@ -1,8 +1,9 @@
 // The driver's own view in the cockpit: a modern F1 steering wheel and the driver's gloved hands and forearms.
 // The wheel is built like the real ones: a carbon face shaped like a flat-bottomed butterfly, fat rubber grips on the
-// sides, a screen in the middle with the shift lights in a row above it, rotary dials, coloured buttons and the shift
-// and clutch paddles behind. The hands wrap the grips from the outside with the fingers behind the wheel (on the
-// paddles) and the thumbs resting on the face, the way drivers hold them.
+// sides, a big screen filling the middle with the shift lights in a row above it, and the shift and clutch paddles
+// behind. The buttons and dials of the real wheels are left off: here they did nothing, and the screen gets the room.
+// The hands wrap the grips from the outside with the fingers behind the wheel (on the paddles) and the thumbs
+// resting on the face, the way drivers hold them.
 // The wheel turns with the steering, the hands turn with it, and the arms follow the hands. All of the wheel and both
 // hands are merged into one mesh (a handful of draw calls), drawn only in the cockpit view and after the rest of the
 // scene (its own rendering group), because the car's body shell closes over the cockpit opening and would hide it.
@@ -28,7 +29,8 @@ export interface WheelTiming {
 }
 
 const PAGES = ['RACE', 'TYRES', 'SIMPLE'] as const;
-const SW = 384, SH = 216; // screen texture size
+const LW = 384, LH = 216; // the screen's layout size, in the units the drawing code uses
+const SW = 512, SH = 288;  // the screen texture itself, a bit sharper than the layout
 
 function fmtT(t: number | null): string {
   if (t === null || !isFinite(t)) return '-:--.---';
@@ -108,12 +110,6 @@ export class Cockpit {
     const gripBand = mat('ckGripBand', new Color3(0.0, 0.55, 0.65), 0.7);
     const alu = mat('ckAlu', new Color3(0.62, 0.63, 0.66), 0.3, 1);
     const black = mat('ckBlack', new Color3(0.012, 0.012, 0.014), 0.5);
-    const white = mat('ckWhite', new Color3(0.85, 0.85, 0.85), 0.5);
-    const btn = [
-      mat('ckBtnRed', new Color3(0.8, 0.05, 0.04), 0.45), mat('ckBtnYellow', new Color3(0.95, 0.75, 0.05), 0.45),
-      mat('ckBtnBlue', new Color3(0.08, 0.3, 0.9), 0.45), mat('ckBtnGreen', new Color3(0.1, 0.7, 0.2), 0.45),
-      mat('ckBtnOrange', new Color3(0.95, 0.4, 0.05), 0.45), white,
-    ];
     // race gloves: dark with a coloured strap and logo patch, matching the car
     const glove = mat('ckGlove', new Color3(0.045, 0.05, 0.06), 0.85);
     const gloveAccent = mat('ckGloveAccent', new Color3(0.0, 0.62, 0.74), 0.7);
@@ -134,13 +130,13 @@ export class Cockpit {
     // a raised black rim along the top that carries the shift lights
     const rim = add(MeshBuilder.CreateBox('ckRim', { width: 0.15, height: 0.014, depth: 0.012 }, scene), black);
     rim.position.set(0, 0.064, FACE_Z - 0.002);
-    // the screen sits in a black bezel in the upper middle
-    const bezel = add(MeshBuilder.CreateBox('ckBezel', { width: 0.118, height: 0.07, depth: 0.006 }, scene), black);
-    bezel.position.set(0, 0.016, FACE_Z - 0.002);
+    // the screen fills the face between the thumbs, in a thin black bezel
+    const bezel = add(MeshBuilder.CreateBox('ckBezel', { width: 0.162, height: 0.0945, depth: 0.006 }, scene), black);
+    bezel.position.set(0, 0.008, FACE_Z - 0.002);
     this.screen = new DynamicTexture('ckScreen', { width: SW, height: SH }, scene, false);
     const sm = new PBRMaterial('ckScreenMat', scene); sm.unlit = true; sm.albedoTexture = this.screen;
-    const scr = add(MeshBuilder.CreatePlane('ckLcd', { width: 0.108, height: 0.0608 }, scene), sm);
-    scr.position.set(0, 0.016, FACE_Z - 0.0055);
+    const scr = add(MeshBuilder.CreatePlane('ckLcd', { width: 0.152, height: 0.0855 }, scene), sm);
+    scr.position.set(0, 0.008, FACE_Z - 0.0055);
     this.leds = new DynamicTexture('ckLeds', { width: 256, height: 16 }, scene, false);
     const lm = new PBRMaterial('ckLedMat', scene); lm.unlit = true; lm.albedoTexture = this.leds;
     const ledStrip = add(MeshBuilder.CreatePlane('ckLedStrip', { width: 0.13, height: 0.0085 }, scene), lm);
@@ -157,32 +153,10 @@ export class Cockpit {
       sp.position.set(s * 0.1, 0.05, 0.022); sp.rotation.z = -s * 0.35;
       const cl = add(MeshBuilder.CreateBox('ckClutch', { width: 0.07, height: 0.03, depth: 0.005 }, scene), alu);
       cl.position.set(s * 0.085, -0.035, 0.026); cl.rotation.z = s * 0.25;
-      // rotary dials: two by the screen and two lower down on each side, each with a white mark
-      const dials: [number, number][] = [[0.083, 0.008], [0.072, -0.034], [0.034, -0.044]];
-      dials.forEach(([dx, dy], i) => {
-        const d = add(MeshBuilder.CreateCylinder('ckDial', { diameter: i === 0 ? 0.02 : 0.017, height: 0.011, tessellation: 14 }, scene), alu);
-        d.rotation.x = Math.PI / 2; d.position.set(s * dx, dy, FACE_Z - 0.0055);
-        const mark = add(MeshBuilder.CreateBox('ckDialMark', { width: 0.0022, height: 0.007, depth: 0.002 }, scene), white);
-        mark.position.set(s * dx, dy + 0.004, FACE_Z - 0.0115); mark.rotation.z = s * (0.6 - i * 0.5);
-        const skirt = add(MeshBuilder.CreateCylinder('ckDialSkirt', { diameter: (i === 0 ? 0.02 : 0.017) + 0.007, height: 0.003, tessellation: 14 }, scene), black);
-        skirt.rotation.x = Math.PI / 2; skirt.position.set(s * dx, dy, FACE_Z - 0.0015);
-      });
-      // coloured push buttons up by the thumbs and down the sides
-      const buttons: [number, number, number][] = [[0.07, 0.05, s < 0 ? 0 : 2], [0.088, 0.036, s < 0 ? 1 : 3], [0.097, 0.018, 5],
-        [0.098, -0.012, s < 0 ? 4 : 5], [0.09, -0.03, 5]];
-      for (const [bx, by, c] of buttons) {
-        const b = add(MeshBuilder.CreateCylinder('ckBtn', { diameter: 0.011, height: 0.007, tessellation: 10 }, scene), btn[c]);
-        b.rotation.x = Math.PI / 2; b.position.set(s * bx, by, FACE_Z - 0.0035);
-      }
-    }
-    // two small buttons under the screen (neutral and pit limiter on the real ones)
-    for (const [bx, c] of [[-0.012, 1], [0.012, 3]] as const) {
-      const b = add(MeshBuilder.CreateCylinder('ckBtn', { diameter: 0.01, height: 0.007, tessellation: 10 }, scene), btn[c]);
-      b.rotation.x = Math.PI / 2; b.position.set(bx, -0.026, FACE_Z - 0.0035);
     }
 
     // --- hands: the back of the glove wraps the outside of each grip, the fingers curl round behind the wheel onto
-    // the paddles, and the thumb lies across the face by the top buttons
+    // the paddles, and the thumb lies across the face beside the screen
     for (const s of [-1, 1]) {
       const hand = new TransformNode('ckHand', scene); hand.parent = tmp;
       hand.position.set(s * GRIP_X, 0.006, 0); hand.rotation.z = s * 0.12;
@@ -198,7 +172,7 @@ export class Cockpit {
       patch.position.set(s * 0.04, 0.004, -0.006); patch.rotation.y = s * 0.25;
       const strap = add(MeshBuilder.CreateCylinder('ckStrap', { diameter: 0.058, height: 0.02, tessellation: 12 }, scene), gloveAccent, hand);
       strap.position.set(s * 0.024, -0.058, -0.012); strap.rotation.x = -0.35; strap.rotation.z = s * 0.25;
-      // the thumb, in two parts, lying on the face toward the top buttons
+      // the thumb, in two parts, lying on the face beside the screen
       const t1 = add(MeshBuilder.CreateCapsule('ckThumb1', { radius: 0.0115, height: 0.04, tessellation: 8, subdivisions: 1 }, scene), glove, hand);
       t1.position.set(-s * 0.006, 0.024, -0.024); t1.rotation.z = s * 1.0;
       const t2 = add(MeshBuilder.CreateCapsule('ckThumb2', { radius: 0.0105, height: 0.032, tessellation: 8, subdivisions: 1 }, scene), glove, hand);
@@ -269,7 +243,7 @@ export class Cockpit {
     this.drawScreen(v);
   }
 
-  /** The rotary dial: the next screen page. Returns its name. */
+  /** The screen page key: the next screen page. Returns its name. */
   nextPage(): string { this.page = (this.page + 1) % PAGES.length; this.last = ''; return PAGES[this.page]; }
 
   private drawLeds(v: WheelState) {
@@ -318,7 +292,8 @@ export class Cockpit {
       c.fillStyle = '#16202b'; c.fillRect(x, y, w, h);
       c.fillStyle = v.boostOn ? '#b44dff' : v.ers < 0.15 ? '#ff7a1a' : '#2f7bff'; c.fillRect(x, y, w * Math.max(0, Math.min(1, v.ers)), h);
     };
-    c.fillStyle = '#000000'; c.fillRect(0, 0, SW, SH);
+    c.setTransform(SW / LW, 0, 0, SH / LH, 0, 0);
+    c.fillStyle = '#000000'; c.fillRect(0, 0, LW, LH);
     c.textAlign = 'center'; c.textBaseline = 'middle';
     const page = PAGES[this.page];
     if (page === 'RACE') {
