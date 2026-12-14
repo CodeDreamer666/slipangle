@@ -15,6 +15,8 @@ import { DRIVERS, TEAMS } from './teams';
 import { Vehicle, Inputs } from './vehicle';
 import { Input } from './input';
 import { ChaseCam } from './camera';
+import { Cockpit } from './cockpit';
+import { PoseLerp } from './interp';
 import { Effects } from './effects';
 import { Sound } from './audio';
 import { AutoDriver } from './driver';
@@ -34,7 +36,8 @@ const engine = new Engine(canvas, true, { stencil: true, powerPreference: 'high-
 const det = detectQuality(engine._gl as WebGL2RenderingContext);
 const quality: Quality = params.get('q') ? det.q : settings.quality === 'auto' ? det.q : settings.quality;
 const dpr = window.devicePixelRatio || 1;
-engine.setHardwareScalingLevel(1 / (quality === 'low' ? 1 : quality === 'medium' ? Math.min(dpr, 1.25) : Math.min(dpr, 2)));
+const baseScaling = 1 / (quality === 'low' ? 1 : quality === 'medium' ? Math.min(dpr, 1.25) : Math.min(dpr, 2));
+engine.setHardwareScalingLevel(baseScaling);
 addEventListener('resize', () => engine.resize());
 
 const scene = new Scene(engine);
@@ -97,6 +100,12 @@ class Game {
   vehicle: Vehicle;
   input = new Input();
   cam: ChaseCam;
+  cockpit: Cockpit;
+  /** Draws every car between its last two physics steps, so motion is smooth at any frame rate. */
+  lerp = new PoseLerp();
+  // dynamic resolution: render fewer pixels while the frame rate is low (weak laptops in a full race)
+  private resLevel = baseScaling; private resT = 0; private resFrames = 0; private resGoodT = 0;
+  private resHold = 0; private resDropFps = 0; private resDropK = 1;
   tvCam: FreeCamera;
   fx: Effects;
   sound = new Sound();
@@ -126,6 +135,9 @@ class Game {
     this.vehicle = new Vehicle(scene, car, T, { steering: settings.steeringHelp, abs: settings.brakingAssist, tc: settings.tractionControl });
     this.cam = new ChaseCam(scene);
     this.cam.shakeScale = settings.cameraShake ? 1 : 0;
+    this.cam.headScale = settings.headMovement ? 1 : 0;
+    this.cockpit = new Cockpit(scene, car);
+    this.lerp.add(car.root, () => this.vehicle.body);
     this.tvCam = new FreeCamera('tv', new Vector3(0, 3, 0), scene); this.tvCam.minZ = 0.2; this.tvCam.maxZ = 6000; this.tvCam.inputs.clear();
     scene.activeCamera = this.cam.cam;
     env.setCameras([this.cam.cam, this.tvCam]);
@@ -152,17 +164,22 @@ class Game {
       const pe = sc._physicsEngine; if (!pe || paused || mode === 'replay') return;
       physAcc += Math.min(stepMs / 1000, 0.1) * timeScale;
       let n = 0;
+      this.lerp.beginSteps();
       while (physAcc >= FIXED && n < 14) {
+        this.lerp.beforeStep();
         sc.onBeforePhysicsObservable.notifyObservers(sc);
         pe._step(FIXED);
         sc.onAfterPhysicsObservable.notifyObservers(sc);
         physAcc -= FIXED; n++;
       }
       if (n >= 14) physAcc = 0;
+      this.lerp.endSteps(n >= 14 ? 1 : physAcc / FIXED, n > 0);
     };
     this.scene.onBeforePhysicsObservable.add(() => {
       const v = this.vehicle;
       const inp = this.inputs;
+      // parts break off less easily when racing; the crash test keeps the full damage
+      v.toughness = mode === 'tt' || mode === 'race' ? 1.8 : 1;
       inp.noReverse = mode !== 'tt' && mode !== 'race';
       if (mode === 'menu' || mode === 'crashSetup') { inp.throttle = 0; inp.brake = 1; inp.steer = 0; }
       else if (mode === 'crashRun') {
@@ -210,7 +227,13 @@ class Game {
       }
     };
     v.onScrape = (p, k) => { this.fx.floorSparks(p, v.body.getLinearVelocity(), k); this.sound.scrape(k); };
-    v.onDetach = (_key, node) => { this.fx.sparkAt(node.getAbsolutePosition(), 25, v.body.getLinearVelocity().scale(0.4)); };
+    v.onDetach = (key, node) => {
+      this.fx.sparkAt(node.getAbsolutePosition(), 25, v.body.getLinearVelocity().scale(0.4));
+      if (mode === 'tt' || mode === 'race') {
+        const names: Record<string, string> = { frontWing: 'FRONT WING', nose: 'NOSE', rearWing: 'REAR WING', wFR: 'WHEEL', wFL: 'WHEEL', wRR: 'WHEEL', wRL: 'WHEEL' };
+        this.flash(`${names[key] ?? 'PART'} BROKEN OFF · PRESS R TO FIX THE CAR`, 4);
+      }
+    };
   }
 
   // ---------------- per-frame
@@ -225,6 +248,8 @@ class Game {
     if (mode === 'replay') this.replayFrame(dt);
     else {
       v.syncVisuals();
+      // broken-off parts lie on the track for a few seconds, then are cleared away
+      if ((mode === 'tt' || mode === 'race') && !paused) v.tidyLooseParts(6);
       if (mode === 'race') this.syncAi();
       if (mode === 'crashRun' || mode === 'crashDone') this.recordFrame();
     }
@@ -233,8 +258,16 @@ class Game {
     this.fx.update(dt);
     // camera
     const target = this.car.root;
+    const driving = mode === 'tt' || mode === 'race' || mode === 'crashRun' || mode === 'crashDone';
     if (this.camMode === 'tv' || mode === 'replay') this.updateTvCam(dt);
-    else { this.scene.activeCamera = this.cam.cam; this.cam.update(target, v.speed, dt); }
+    else {
+      this.scene.activeCamera = this.cam.cam;
+      this.cam.lookBack = driving && !paused && this.input.lookBack;
+      const up = Vector3.TransformNormal(Vector3.Up(), target.getWorldMatrix());
+      const yawRate = Vector3.Dot(v.body.getAngularVelocity(), up);
+      this.cam.update(target, v.speed, dt, false, { gLat: v.gLat, gLong: v.gLong, yawRate });
+    }
+    this.cockpit.update(v, this.camMode !== 'tv' && mode !== 'replay' && this.cam.inCockpit, dt);
     // heat haze behind the car (High)
     if (this.fx.haze) {
       const ex = Vector3.TransformCoordinates(new Vector3(0, 1.05, -2.55), target.getWorldMatrix());
@@ -253,9 +286,37 @@ class Game {
     if (mode === 'race') this.raceHud(dt);
     // fps tracking
     const f = engine.getFps(); if (isFinite(f)) { this.fpsHist.push(f); if (this.fpsHist.length > 600) this.fpsHist.shift(); }
-    if (this.showFps && (this.fpsTick = (this.fpsTick + 1) % 15) === 0) $('fps').textContent = `${f.toFixed(0)} fps · ${quality.toUpperCase()}`;
+    if (driving && !paused) this.dynamicResolution(dt);
+    if (this.showFps && (this.fpsTick = (this.fpsTick + 1) % 15) === 0) $('fps').textContent = `${f.toFixed(0)} fps · ${quality.toUpperCase()} · ${Math.round(100 / this.resLevel)}% res`;
     if (this.msgTimer > 0) { this.msgTimer -= dt; if (this.msgTimer <= 0) $('msg').textContent = ''; }
   }
+
+  /** Every 2 s: if the game ran under 50 fps, draw fewer pixels (up to about half as many each way); after a steady
+   *  58+ fps for 6 s, go back up toward the chosen quality. Fewer pixels is the cheapest way to keep a weak GPU
+   *  smooth, and a smooth frame rate matters more for driving than a sharp picture. */
+  dynamicResolution(dt: number) {
+    if (params.has('fixedres')) return;
+    this.resT += dt; this.resFrames++;
+    if (this.resT < 2) return;
+    const fps = this.resFrames / this.resT; this.resT = 0; this.resFrames = 0;
+    if (this.resHold > 0) { this.resHold -= 2; return; }
+    // if the last drop in resolution did not help (the browser is capped at 30 fps, or the CPU is the limit), undo it
+    if (this.resDropFps > 0) {
+      const helped = fps > this.resDropFps * 1.04;
+      if (!helped) { this.setRes(this.resLevel / this.resDropK); this.resHold = 30; }
+      this.resDropFps = 0;
+      if (!helped) return;
+    }
+    const maxLevel = Math.max(baseScaling, 1.9);
+    if (fps < 50 && this.resLevel < maxLevel - 1e-3) {
+      const k = Math.min(maxLevel / this.resLevel, fps < 35 ? 1.25 : 1.12);
+      this.resDropFps = fps; this.resDropK = k; this.resGoodT = 0; this.setRes(this.resLevel * k);
+    } else if (fps >= 58 && this.resLevel > baseScaling + 1e-3) {
+      this.resGoodT += 2;
+      if (this.resGoodT >= 6) { this.resGoodT = 0; this.setRes(Math.max(baseScaling, this.resLevel / 1.1)); }
+    } else this.resGoodT = 0;
+  }
+  private setRes(level: number) { this.resLevel = level; engine.setHardwareScalingLevel(level); }
 
   tyreEffects() {
     const v = this.vehicle; const M = this.car.root.getWorldMatrix();
@@ -623,6 +684,8 @@ class Game {
     bind('optSteer', 'steeringHelp'); bind('optBrake', 'brakingAssist'); bind('optTC', 'tractionControl');
     const shk = $<HTMLInputElement>('optShake'); shk.checked = settings.cameraShake;
     shk.onchange = () => { settings.cameraShake = shk.checked; saveSettings(settings); this.cam.shakeScale = shk.checked ? 1 : 0; };
+    const hd = $<HTMLInputElement>('optHead'); hd.checked = settings.headMovement;
+    hd.onchange = () => { settings.headMovement = hd.checked; saveSettings(settings); this.cam.headScale = hd.checked ? 1 : 0; };
     const snd = $<HTMLInputElement>('optSound'); snd.checked = !this.sound.muted;
     snd.onchange = () => { this.sound.muted = !snd.checked; try { localStorage.setItem('slipangle.mute', this.sound.muted ? '1' : '0'); } catch { /* storage blocked */ } };
   }
@@ -649,6 +712,7 @@ class Game {
       vis.root.metadata = { carIdx: i };
       const v = new Vehicle(this.scene, vis, this.T, { steering: true, abs: true, tc: true });
       v.damage = false;
+      this.lerp.add(vis.root, () => v.body);
       this.hookAi(v);
       this.aiCars.push({ vis, v });
       this.park(v, i);
