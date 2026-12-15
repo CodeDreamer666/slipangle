@@ -5,9 +5,14 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Slipangle" />
+<meta name="theme-color" content="#14213d" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/icon-192.png" />
 <meta name="claude:search" content="Slipangle is a light browser open-wheel racing game. Race a 20-round Grand Prix on real circuit layouts named by country, with tyre choices, weather, prize money and car upgrades, or drive timed laps, single races and a crash test." />
 <title>Slipangle — Open-Wheel Racing</title>
-<link rel="icon" href="data:," />
+<link rel="icon" href="/icon-192.png" />
 <link rel="stylesheet" href="./src/style.css" />
 </head>
 <body>
@@ -47,7 +52,7 @@
     <div id="tTop"><button id="tCam" class="tbtn small">Camera</button><button id="tReset" class="tbtn small">Reset</button><button id="tPause" class="tbtn small">Pause</button></div>
   </div>
 </div>
-<div id="rotate"><p>Turn your phone sideways to drive.</p></div>
+<div id="rotate"><div><p>Turn your phone sideways to drive.</p><p class="sub">If the screen doesn't turn, switch off rotation lock first.</p></div></div>
 
 <!-- Crash test HUD -->
 <div id="crashPanel" class="panel hidden">
@@ -107,6 +112,7 @@
       </div>
     </div>
     <div id="bestLine"></div>
+    <p id="iosTip" class="hidden">For full screen on iPhone: tap Share, then Add to Home Screen, and open Slipangle from there.</p>
   </div>
   <div id="loading"><div id="loadBar"><div id="loadFill"></div></div><div id="loadTxt">Loading…</div></div>
 </div>

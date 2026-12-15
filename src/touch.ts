@@ -56,15 +56,27 @@ function tap(el: HTMLElement, input: Input, code: string) {
   el.addEventListener('pointerdown', e => { e.preventDefault(); input.onPress?.(code); });
 }
 
-/** Go full screen and lock to landscape where the browser allows it (Android Chrome does; iPhone Safari doesn't). */
+/** iPhone or iPod: Safari there has no full-screen or rotation lock for web pages. */
+export const isIPhone = /iphone|ipod/i.test(navigator.userAgent);
+/** Opened from the home screen as an app: already full screen, with the manifest's landscape setting. */
+const standalone = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || (navigator as any).standalone === true;
+
+function lockLandscape() {
+  const o = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+  try { o?.lock?.('landscape')?.catch(() => { /* not allowed here */ }); } catch { /* not supported */ }
+}
+
+/** Go full screen and lock to landscape where the browser allows it. Android browsers and iPad Safari allow full
+ *  screen; Android also allows the landscape lock. Both need a tap, so this runs on the player's taps. */
 export function goFullscreen() {
-  if (document.fullscreenElement) return;
+  if (standalone) { lockLandscape(); return; }
+  const d = document as Document & { webkitFullscreenElement?: Element };
+  if (d.fullscreenElement || d.webkitFullscreenElement) { lockLandscape(); return; }
   const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
-  const p = el.requestFullscreen ? el.requestFullscreen({ navigationUI: 'hide' }) : (el.webkitRequestFullscreen?.(), undefined);
-  Promise.resolve(p).then(() => {
-    const o = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
-    return o?.lock?.('landscape');
-  }).catch(() => { /* not allowed here: the turn-your-phone card covers it */ });
+  try {
+    if (el.requestFullscreen) el.requestFullscreen({ navigationUI: 'hide' }).then(lockLandscape, () => { /* refused */ });
+    else if (el.webkitRequestFullscreen) { el.webkitRequestFullscreen(); setTimeout(lockLandscape, 300); }
+  } catch { /* not supported */ }
 }
 
 export function setupTouch(input: Input) {
@@ -81,6 +93,10 @@ export function setupTouch(input: Input) {
   tap($('tCam'), input, 'KeyC');
   tap($('tReset'), input, 'KeyR');
   tap($('tPause'), input, 'Escape');
+  // every tap on a phone or tablet asks for full screen and landscape again, so leaving full screen by accident
+  // comes back on the next tap (browsers only allow this from a tap, never on their own)
+  addEventListener('pointerup', e => { if (e.pointerType !== 'mouse' && document.body.classList.contains('touch')) goFullscreen(); }, { capture: true });
+  if (isIPhone && !standalone) document.getElementById('iosTip')?.classList.remove('hidden');
   // no long-press menus or text selection on the buttons
   $('touch').addEventListener('contextmenu', e => e.preventDefault());
 }

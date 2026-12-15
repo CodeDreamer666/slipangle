@@ -329,6 +329,7 @@ body.touch #pitboard { left: var(--pad-l, 12px); }
 body.touch #hud:not(.hidden) ~ #rotate { display: none; }
 @media (orientation: portrait) {
   body.touch #hud:not(.hidden) ~ #rotate { display: grid; position: fixed; inset: 0; z-index: 40; place-items: center; background: var(--ink); color: var(--on-ink); }
+  #rotate .sub { margin-top: 12px; font-family: var(--body); font-size: 15px; font-weight: 400; font-style: normal; color: #c3cce0; }
   #rotate p { margin: 0 24px; font-family: var(--sign); font-stretch: condensed; font-size: 30px; font-weight: 800; font-style: italic; text-align: center; }
 }
 
@@ -357,3 +358,4 @@ body.touch #hud:not(.hidden) ~ #rotate { display: none; }
   .panel { max-height: 96vh; padding: 14px 16px 12px; }
   .panel h2 { font-size: 28px; }
 }
+#iosTip { margin: 10px 0 0; font-size: 13px; line-height: 1.4; color: var(--ink-2); }
