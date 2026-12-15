@@ -13,7 +13,7 @@ import { roundColour, circuitOutline, outlineSvg, countryCode } from './look';
 import { buildCar, triangleCount, CarVisual, addCarLods, instanceCar, Livery } from './carModel';
 import { Race, RacingLine, RaceCar } from './race';
 import { DRIVERS, TEAMS } from './teams';
-import { Vehicle, Inputs, PIT_KMH } from './vehicle';
+import { Vehicle, Inputs } from './vehicle';
 import { Input } from './input';
 import { ChaseCam } from './camera';
 import { Cockpit } from './cockpit';
@@ -150,7 +150,7 @@ class Game {
   constructor(public scene: Scene, public env: Env, public T: Track, public car: CarVisual, public tex: { smokeTex: Texture; sparkTex: Texture; concreteN: Texture }) {
     this.vehicle = new Vehicle(scene, car, T, { steering: true, abs: true, tc: true });
     this.vehicle.arcade = true;
-    this.vehicle.brakeBias = Math.max(0.52, Math.min(0.66, Number(settings.brakeBias) || 0.58));
+    this.vehicle.brakeBias = 0.58; // fixed: the brake bias key was removed
     this.cam = new ChaseCam(scene);
     this.cam.shakeScale = settings.cameraShake ? 1 : 0;
     this.cam.headScale = settings.headMovement ? 1 : 0;
@@ -709,32 +709,8 @@ class Game {
       if (code === 'KeyR') { if (mode === 'race') this.resetPlayer(); else this.restart(); }
       else if (code === 'Escape') { if (mode === 'tt' || mode === 'race' || mode === 'crashRun' || mode === 'crashDone') this.togglePause(); else if (mode === 'crashSetup') this.enterMenu(); }
       else if (code === 'KeyC') this.cycleCam();
-      else if (code === 'KeyF') { this.showFps = !this.showFps; $('fps').textContent = ''; }
       else if (code === 'Enter' && (mode === 'crashSetup')) this.launch();
-      else if (['BracketLeft', 'BracketRight', 'Minus', 'Equal', 'KeyP', 'KeyN', 'Tab'].includes(code)) this.wheelButton(code);
-      else if (code === 'KeyM') { this.sound.muted = !this.sound.muted; try { localStorage.setItem('slipangle.mute', this.sound.muted ? '1' : '0'); } catch { /* storage blocked */ } }
     };
-  }
-  /** The steering wheel's buttons: brake bias, pit limiter, neutral and the screen page dial. */
-  wheelButton(code: string) {
-    if ((mode !== 'tt' && mode !== 'race') || paused || this.autoOn) return;
-    const v = this.vehicle;
-    if (code === 'BracketLeft' || code === 'BracketRight' || code === 'Minus' || code === 'Equal') {
-      const step = code === 'BracketRight' || code === 'Equal' ? 0.005 : -0.005;
-      v.brakeBias = Math.round(Math.max(0.52, Math.min(0.66, v.brakeBias + step)) * 1000) / 1000;
-      settings.brakeBias = v.brakeBias; saveSettings(settings);
-      this.flash(`Brake bias ${(v.brakeBias * 100).toFixed(1)}% front`, 1);
-    } else if (code === 'KeyP') {
-      v.pitLimiter = !v.pitLimiter;
-      this.flash(v.pitLimiter ? `Pit limiter on, ${PIT_KMH} km/h` : 'Pit limiter off', 1.2);
-    } else if (code === 'KeyN') {
-      if (!v.neutral && v.speed * 3.6 > 100) { this.flash('Neutral works below 100 km/h', 1.2); return; }
-      v.neutral = !v.neutral;
-      this.flash(v.neutral ? 'Neutral. Press N to drive.' : 'In gear', 1.2);
-    } else if (code === 'Tab') {
-      const name = this.cockpit.nextPage();
-      this.flash(`Wheel screen: ${name.charAt(0) + name.slice(1).toLowerCase()}`, 1);
-    }
   }
   cycleCam() {
     const order: ('cockpit' | 'chase' | 'far' | 'tcam' | 'tv')[] = mode === 'tt' || mode === 'race' ? ['cockpit', 'chase', 'far', 'tcam'] : ['tv', 'cockpit', 'chase', 'far', 'tcam'];

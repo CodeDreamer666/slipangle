@@ -449,9 +449,10 @@ export function addWallColliders(scene: Scene, T: Track) {
       shape.material = mat;
       shape.filterMembershipMask = 4; body.shape = shape;
     };
-    wall('barrierCol', i => side * (B[i] + 0.05), { friction: 0.35, restitution: 0.25 });
+    // the car crashes into the barrier and stays there, or slides along it: it barely bounces back off
+    wall('barrierCol', i => side * (B[i] + 0.05), { friction: 0.25, restitution: 0.04 });
     // tyres soak up more of a hit than the steel rail
-    wall('tyreCol', i => side * (B[i] - TYRE_DEPTH), { friction: 0.5, restitution: 0.1 }, tyreMask(T, side));
+    wall('tyreCol', i => side * (B[i] - TYRE_DEPTH), { friction: 0.5, restitution: 0.02 }, tyreMask(T, side));
   }
 }
 

@@ -549,13 +549,17 @@ export class Vehicle {
       return Math.hypot(dx, dy, dz);
     };
     const thr: Record<string, number> = { frontWing: 2.0, nose: 4.5, rearWing: 4.0, wFR: 4.0, wFL: 4.0, wRR: 4.8, wRL: 4.8 };
+    // barriers and tyre walls are a real crash: the car breaks there as easily as in the crash test,
+    // even in a race where knocks with other cars and kerbs are softened
+    const otherName = other?.transformNode?.name ?? '';
+    const tough = otherName === 'barrierCol' || otherName === 'tyreCol' ? Math.min(1, this.toughness) : this.toughness;
     for (const key of Object.keys(thr) as PartKey[]) {
       if (this.detached.has(key)) continue;
       const d = near(key);
-      if (d < 0.35 && dv * (isGround ? 0.6 : 1) > thr[key] * this.toughness) candidates.push([key, d]);
+      if (d < 0.35 && dv * (isGround ? 0.6 : 1) > thr[key] * tough) candidates.push([key, d]);
     }
     // a really big hit shakes loose parts anywhere
-    if (dv > 8 * this.toughness) for (const key of Object.keys(thr) as PartKey[]) if (!this.detached.has(key) && Math.random() < Math.min(0.6, (dv - 6 * this.toughness) * 0.06)) candidates.push([key, 1]);
+    if (dv > 8 * tough) for (const key of Object.keys(thr) as PartKey[]) if (!this.detached.has(key) && Math.random() < Math.min(0.6, (dv - 6 * tough) * 0.06)) candidates.push([key, 1]);
     for (const [key] of candidates) this.detach(key, e.normal ?? Vector3.Up(), dv);
   }
 

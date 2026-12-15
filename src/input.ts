@@ -6,7 +6,7 @@ export class Input {
   private kbSteer = 0;
   state: InputState = { throttle: 0, brake: 0, steer: 0 };
   usingPad = false;
-  /** True while the look-back key (Q or V) or the gamepad's left bumper is held. */
+  /** True while the look-back key (B) or the gamepad's left bumper is held. */
   lookBack = false;
   /** True while the overtake boost is held: E or Shift, or the gamepad's right bumper. */
   boost = false;
@@ -15,7 +15,7 @@ export class Input {
 
   constructor() {
     addEventListener('keydown', e => {
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) e.preventDefault();
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
       if (!this.keys.has(e.code)) this.onPress?.(e.code);
       this.keys.add(e.code); this.usingPad = false;
     });
@@ -37,7 +37,7 @@ export class Input {
     // on the keyboard the brake wins: holding W and S together brakes cleanly instead of fighting the engine
     if (brk && thr) thr = 0;
     let steer = this.kbSteer;
-    let back = this.k('KeyQ', 'KeyV');
+    let back = this.k('KeyB');
     let boost = this.k('KeyE', 'ShiftLeft', 'ShiftRight');
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (const p of pads) {
@@ -54,9 +54,8 @@ export class Input {
       }
       if (p.buttons[4]?.pressed) back = true; // LB held: look behind
       if (p.buttons[5]?.pressed) boost = true; // RB held: overtake boost
-      // buttons: 3 (Y) = restart, 9 (Start) = pause, 1 (B) = camera, 8 (Back) = neutral,
-      // d-pad up / down = brake bias forward / back, d-pad left = pit limiter, d-pad right = next wheel screen
-      const map: Record<number, string> = { 3: 'KeyR', 9: 'Escape', 1: 'KeyC', 8: 'KeyN', 12: 'BracketRight', 13: 'BracketLeft', 14: 'KeyP', 15: 'Tab' };
+      // buttons: 3 (Y) = restart, 9 (Start) = pause, 1 (B) = camera
+      const map: Record<number, string> = { 3: 'KeyR', 9: 'Escape', 1: 'KeyC' };
       for (const bi of Object.keys(map).map(Number)) {
         const pr = !!p.buttons[bi]?.pressed;
         if (pr && !this.padPrev[bi]) this.onPress?.(map[bi]);

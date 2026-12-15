@@ -28,7 +28,6 @@ export interface WheelTiming {
   lap: number | null; laps: number | null;
 }
 
-const PAGES = ['RACE', 'TYRES', 'SIMPLE'] as const;
 const LW = 384, LH = 216; // the screen's layout size, in the units the drawing code uses
 const SW = 512, SH = 288;  // the screen texture itself, a bit sharper than the layout
 
@@ -37,12 +36,11 @@ function fmtT(t: number | null): string {
   const m = Math.floor(t / 60), s = t - m * 60;
   return `${m}:${s.toFixed(3).padStart(6, '0')}`;
 }
-/** Tyre colours like the real screens: blue cold, green in the window, yellow hot, red too hot. */
-function tyreCol(t: number) { return t < 70 ? '#3b7bff' : t < 85 ? '#41d6c3' : t < 108 ? '#3ee86a' : t < 118 ? '#ffd400' : '#ff3b30'; }
 
 // all in the car's own frame (x right, y up, z forward); the driver's eyes are at (0, 0.885, -0.04)
 const WHEEL_POS = new Vector3(0, 0.662, 0.435);
 const WHEEL_TILT = 0.42;        // top of the wheel leans forward so its face looks up at the driver
+const WHEEL_SCALE = 1.3;        // drawn larger than life, so the screen can be read at a glance while driving
 const STEER_RATIO = 5.2;        // steering wheel turn for each radian of front wheel angle
 const MAX_TURN = 1.75;          // about 100 degrees each way, like a real F1 wheel
 const GRIP_X = 0.129;           // grip centre from the middle; the whole wheel is about 28 cm wide
@@ -81,13 +79,12 @@ export class Cockpit {
   root: TransformNode;
   private spin: TransformNode;
   private wrists: TransformNode[] = [];
-  private elbows = [new Vector3(-0.25, 0.50, 0.10), new Vector3(0.25, 0.50, 0.10)];
+  private elbows = [new Vector3(-0.29, 0.50, 0.10), new Vector3(0.29, 0.50, 0.10)];
   private arms: Mesh[] = [];
   private screen: DynamicTexture;
   private leds: DynamicTexture;
   private screenT = 0; private last = '';
   private on = true;
-  private page = 0;
   /** Timing shown on the screen; the game keeps this up to date. */
   timing: WheelTiming = { lapTime: null, delta: null, deltaLabel: 'DELTA', lastLap: null, bestLap: null, pos: null, cars: 20, lap: null, laps: null };
 
@@ -95,7 +92,7 @@ export class Cockpit {
     this.root = new TransformNode('cockpit', scene);
     this.root.parent = car.root;
     const wheel = new TransformNode('wheelTilt', scene);
-    wheel.parent = this.root; wheel.position.copyFrom(WHEEL_POS); wheel.rotation.x = WHEEL_TILT;
+    wheel.parent = this.root; wheel.position.copyFrom(WHEEL_POS); wheel.rotation.x = WHEEL_TILT; wheel.scaling.setAll(WHEEL_SCALE);
     this.spin = new TransformNode('wheelSpin', scene); this.spin.parent = wheel;
 
     const mat = (name: string, c: Color3, rough: number, metal = 0) => {
@@ -243,9 +240,6 @@ export class Cockpit {
     this.drawScreen(v);
   }
 
-  /** The screen page key: the next screen page. Returns its name. */
-  nextPage(): string { this.page = (this.page + 1) % PAGES.length; this.last = ''; return PAGES[this.page]; }
-
   private drawLeds(v: WheelState) {
     const now = performance.now();
     const lit = Math.max(0, Math.min(15, Math.round((v.rpm - 9000) / 3000 * 15)));
@@ -272,65 +266,36 @@ export class Cockpit {
     this.leds.update();
   }
 
+  /** One screen with only what matters while driving, in big type: gear, speed, position, lap, the gap and the
+   *  boost battery. Tyre temperatures, revs, brake bias and lap times are left off. */
   private drawScreen(v: WheelState) {
     const t = this.timing;
     const c = this.screen.getContext() as CanvasRenderingContext2D;
     const gear = v.reverse ? 'R' : v.neutral || (v.speed < 0.5 && v.gear <= 1) ? 'N' : String(v.gear);
     const kmh = Math.round(v.speed * 3.6);
-    const mono = (px: number, bold = true) => `${bold ? 'bold ' : ''}${px}px "DejaVu Sans Mono", Menlo, Consolas, monospace`;
-    const sans = (px: number) => `bold ${px}px Arial, Helvetica, sans-serif`;
-    const cell = (x: number, y: number, w: number, h: number) => { c.strokeStyle = '#e8e8e8'; c.lineWidth = 1.5; c.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1); };
-    const label = (txt: string, x: number, y: number) => { c.fillStyle = '#9aa4ad'; c.font = sans(11); c.fillText(txt, x, y); };
-    const val = (txt: string, x: number, y: number, col: string, px: number) => { c.fillStyle = col; c.font = mono(px); c.fillText(txt, x, y); };
-    const tyre = (x: number, y: number, w: number, h: number, temp: number) => {
-      c.fillStyle = tyreCol(temp); c.fillRect(x, y, w, h);
-      c.fillStyle = '#05070a'; c.font = mono(17); c.fillText(temp.toFixed(0), x + w / 2, y + h / 2 + 1);
-    };
+    const font = (px: number) => `bold ${px}px Arial, Helvetica, sans-serif`;
+    const label = (txt: string, x: number, y: number) => { c.fillStyle = '#aab4bd'; c.font = font(15); c.fillText(txt, x, y); };
+    const big = (txt: string, x: number, y: number, col: string, px: number) => { c.fillStyle = col; c.font = font(px); c.fillText(txt, x, y); };
     const deltaCol = t.delta === null ? '#ffffff' : t.delta < 0 ? '#3ee86a' : '#ff4b3e';
-    const deltaTxt = t.delta === null ? '±0.000' : `${t.delta >= 0 ? '+' : '-'}${Math.abs(t.delta).toFixed(3)}`;
-    const ersBar = (x: number, y: number, w: number, h: number) => {
-      c.fillStyle = '#16202b'; c.fillRect(x, y, w, h);
-      c.fillStyle = v.boostOn ? '#b44dff' : v.ers < 0.15 ? '#ff7a1a' : '#2f7bff'; c.fillRect(x, y, w * Math.max(0, Math.min(1, v.ers)), h);
-    };
+    const deltaTxt = t.delta === null ? '±0.0' : `${t.delta >= 0 ? '+' : '-'}${Math.abs(t.delta).toFixed(1)}`;
     c.setTransform(SW / LW, 0, 0, SH / LH, 0, 0);
     c.fillStyle = '#000000'; c.fillRect(0, 0, LW, LH);
     c.textAlign = 'center'; c.textBaseline = 'middle';
-    const page = PAGES[this.page];
-    if (page === 'RACE') {
-      // like a real race wheel: lap time and delta on top, gear in the middle with the tyres either side,
-      // speed, last and best lap below, and position, lap, brake bias and the battery along the bottom
-      cell(0, 0, 192, 44); label('CURRENT LAP', 96, 11); val(fmtT(t.lapTime), 96, 30, '#ffd400', 22);
-      cell(192, 0, 192, 44); label(t.deltaLabel, 288, 11); val(deltaTxt, 288, 30, deltaCol, 22);
-      cell(0, 44, 96, 92); label('TYRES', 48, 54);
-      tyre(6, 63, 40, 32, v.tyreT[1]); tyre(50, 63, 40, 32, v.tyreT[0]);
-      tyre(6, 99, 40, 32, v.tyreT[3]); tyre(50, 99, 40, 32, v.tyreT[2]);
-      cell(96, 44, 192, 92);
-      c.fillStyle = v.neutral ? '#ff4b3e' : '#ffd400'; c.font = sans(84); c.fillText(gear, 192, 94);
-      cell(288, 44, 96, 46); label('KPH', 336, 53); val(String(kmh), 336, 73, '#3ee86a', 22);
-      cell(288, 90, 96, 46); label('RPM', 336, 99); val(String(Math.round(v.rpm / 100) * 100), 336, 119, '#ffffff', 18);
-      cell(0, 136, 192, 40); label('LAST LAP', 96, 146); val(fmtT(t.lastLap), 96, 163, '#3ee86a', 18);
-      cell(192, 136, 192, 40); label('BEST LAP', 288, 146); val(fmtT(t.bestLap), 288, 163, '#b44dff', 18);
-      cell(0, 176, 96, 40); label('POSITION', 48, 186); val(t.pos === null ? '-' : `P${t.pos}`, 48, 204, '#ffffff', 18);
-      cell(96, 176, 96, 40); label('LAP', 144, 186); val(t.lap === null ? '-' : t.laps === null ? String(t.lap) : `${t.lap}/${t.laps}`, 144, 204, '#ffffff', 18);
-      cell(192, 176, 96, 40); label('BRAKE BIAS', 240, 186); val((v.brakeBias * 100).toFixed(1), 240, 204, '#ffd400', 18);
-      cell(288, 176, 96, 40); label(v.boostOn ? 'BOOST' : 'BATTERY', 336, 186); ersBar(296, 197, 80, 12);
-    } else if (page === 'TYRES') {
-      label('TYRE TEMPERATURE °C', 192, 12);
-      tyre(60, 24, 120, 62, v.tyreT[1]); tyre(204, 24, 120, 62, v.tyreT[0]);
-      tyre(60, 94, 120, 62, v.tyreT[3]); tyre(204, 94, 120, 62, v.tyreT[2]);
-      c.fillStyle = '#9aa4ad'; c.font = sans(12); c.fillText('FL', 40, 55); c.fillText('FR', 344, 55); c.fillText('RL', 40, 125); c.fillText('RR', 344, 125);
-      cell(0, 164, 128, 52); label('BRAKE BIAS', 64, 176); val((v.brakeBias * 100).toFixed(1), 64, 198, '#ffd400', 20);
-      cell(128, 164, 256, 52); label(`${v.boostOn ? 'BOOST ON' : 'BATTERY'} ${Math.round(v.ers * 100)}%`, 256, 176); ersBar(140, 190, 232, 16);
-    } else {
-      // simple: just the gear, speed and delta, big
-      c.fillStyle = v.neutral ? '#ff4b3e' : '#ffd400'; c.font = sans(150); c.fillText(gear, 192, 92);
-      val(`${kmh}`, 70, 190, '#3ee86a', 34); label('KPH', 70, 160);
-      val(deltaTxt, 270, 190, deltaCol, 30); label(t.deltaLabel, 270, 160);
-    }
-    if (v.pitLimiter) {
-      c.fillStyle = Math.floor(performance.now() / 250) % 2 ? '#2f7bff' : '#ffd400';
-      c.fillRect(96, 0, 192, 44); c.fillStyle = '#000000'; c.font = sans(22); c.fillText('PIT LIMITER', 192, 23);
-    }
+    // dividers
+    c.fillStyle = '#2a3038'; c.fillRect(112, 8, 2, 150); c.fillRect(270, 8, 2, 150); c.fillRect(8, 164, 368, 2);
+    // left: position over lap
+    label('POS', 56, 18); big(t.pos === null ? '-' : `P${t.pos}`, 56, 54, '#ffffff', 46);
+    label('LAP', 56, 96); big(t.lap === null ? '-' : t.laps === null ? String(t.lap) : `${t.lap}/${t.laps}`, 56, 130, '#ffffff', 40);
+    // middle: the gear, as large as it fits
+    big(gear, 192, 88, v.neutral ? '#ff4b3e' : '#ffd400', 160);
+    // right: speed
+    label('KM/H', 327, 18); big(String(kmh), 327, 78, '#3ee86a', kmh >= 100 ? 52 : 60);
+    label(t.deltaLabel.includes('GAP') ? 'GAP AHEAD' : 'VS BEST', 327, 118); big(deltaTxt, 327, 145, deltaCol, 28);
+    // bottom: the boost battery, full width
+    label(v.boostOn ? 'BOOST ON' : 'BOOST', 48, 190);
+    c.fillStyle = '#16202b'; c.fillRect(92, 178, 280, 24);
+    c.fillStyle = v.boostOn ? '#b44dff' : v.ers < 0.15 ? '#ff7a1a' : '#2f7bff';
+    c.fillRect(92, 178, 280 * Math.max(0, Math.min(1, v.ers)), 24);
     this.screen.update();
   }
 }
