@@ -7,6 +7,9 @@ import {
 import { CarVisual, CAR } from './carModel';
 import { Track, Surface } from './track';
 
+import type { BodyDents } from './dent';
+/** Velocity change in one crash (m/s, added up over ~0.15 s) that leaves the body unharmed, and the body damage per m/s past it. */
+const BODY_HIT_FREE = 3, BODY_PER_DV = 0.03;
 export const MASK = { CAR: 1, PARTS: 2, WALL: 4, PROPS: 8, GROUND: 16 };
 
 export interface Inputs { throttle: number; brake: number; steer: number; noReverse?: boolean; }
@@ -85,6 +88,14 @@ export class Vehicle {
   gripMul = 1;
   /** Upgrades: engine power, brake force, downforce, drag, and how much drive is lost during a gear change. */
   powerMul = 1; brakeMul = 1; downMul = 1; dragUp = 1; shiftDip = 0.7;
+  /** How badly the main body (tub, sidepods, engine cover, floor) is smashed, 0 to 1. A smashed body loses power and
+   *  downforce. It only goes back to 0 on a reset or a repair. */
+  bodyDamage = 0;
+  /** Crumples the body meshes where they are hit (player's car only). */
+  dents: BodyDents | null = null;
+  /** Called when the body damage crosses a step (0.3, 0.6, 0.9). */
+  onBodyDamage: ((level: number) => void) | null = null;
+  private hitAcc = 0; private hitPeak = 0;
   private rDes = 0;
   // --- the steering wheel's controls (player car) ---
   /** Front share of the braking force, like the BB dial on a real wheel (0.52 to 0.66). */
@@ -199,6 +210,7 @@ export class Vehicle {
       this.restoreParts();
       this.detached.clear();
       this.aeroF = this.aeroR = this.dragMul = 1;
+      this.bodyDamage = 0; this.dents?.repair();
     }
     this.airTime = 0;
     const root = this.vis.root;
@@ -228,6 +240,7 @@ export class Vehicle {
     this.restoreParts();
     this.detached.clear();
     this.aeroF = this.aeroR = this.dragMul = 1;
+    this.bodyDamage = 0; this.dents?.repair();
     this.rebuildShape();
     for (const w of this.wheels) { if (!w.attached) { w.attached = true; w.omega = this.fwdSpeed / w.R; w.comp = 0.016; } w.brakeScale = 1; }
   }
@@ -260,6 +273,8 @@ export class Vehicle {
   /** Called before each fixed physics substep. */
   preStep(dt: number, inp: Inputs) {
     this.time += dt;
+    this.dents?.update(this.time);
+    this.hitAcc *= Math.exp(-dt / 0.15); this.hitPeak = Math.min(this.hitPeak, this.hitAcc);
     const body = this.body; const root = this.vis.root;
     root.computeWorldMatrix(true);
     const M = root.getWorldMatrix();
@@ -333,7 +348,7 @@ export class Vehicle {
     if (this.boostOn) this.ers = Math.max(0, this.ers - dt / ERS_SECS);
     else if (brake > 0.05 && this.fwdSpeed > 8) this.ers = Math.min(1, this.ers + dt * brake / 14);
     else if (throttle < 0.05 && this.fwdSpeed > 20) this.ers = Math.min(1, this.ers + dt / 90);
-    let tEng = this.powerMul * Math.min(this.boostOn ? 760 : 640, (P_MAX + (this.boostOn ? ERS_KW * 1000 : 0)) / Math.max(engOmega, 400));
+    let tEng = this.powerMul * (1 - 0.35 * this.bodyDamage) * Math.min(this.boostOn ? 760 : 640, (P_MAX + (this.boostOn ? ERS_KW * 1000 : 0)) / Math.max(engOmega, 400));
     // the rev limiter: power fades out over the last 200 rpm, so 8th gear holds the car at 360 km/h
     tEng *= Math.max(0, Math.min(1, (REV_LIMIT - this.rpm) / 200));
     let driveT = tEng * throttle * ratio * 0.93;
@@ -358,7 +373,8 @@ export class Vehicle {
     // downforce needs the car upright and near the ground; a tumbling or flying car gets almost none
     const upright = Math.max(0, up.y);
     const aeroScale = upright * upright * (this.airTime > 0.08 ? 0.12 : 1);
-    const dfF = q * CLA * this.downMul * FRONT_AERO * this.aeroF * aeroScale, dfR = q * CLA * this.downMul * (1 - FRONT_AERO) * this.aeroR * aeroScale;
+    const bodyAero = 1 - 0.3 * this.bodyDamage;
+    const dfF = q * CLA * this.downMul * FRONT_AERO * this.aeroF * aeroScale * bodyAero, dfR = q * CLA * this.downMul * (1 - FRONT_AERO) * this.aeroR * aeroScale * bodyAero;
     const pF = Vector3.TransformCoordinates(new Vector3(0, 0.3, CAR.frontZ), M);
     const pR = Vector3.TransformCoordinates(new Vector3(0, 0.3, CAR.rearZ), M);
     body.applyImpulse(up.scale(-dfF * dt), pF);
@@ -561,6 +577,31 @@ export class Vehicle {
     // a really big hit shakes loose parts anywhere
     if (dv > 8 * tough) for (const key of Object.keys(thr) as PartKey[]) if (!this.detached.has(key) && Math.random() < Math.min(0.6, (dv - 6 * tough) * 0.06)) candidates.push([key, 1]);
     for (const [key] of candidates) this.detach(key, e.normal ?? Vector3.Up(), dv);
+    // the main body crumples too. A crash is spread over many contact events, so they are added up over a short
+    // window; the body takes damage as that total rises past what a firm nudge gives.
+    const hitDv = isGround ? (dv > 6 ? (dv - 6) * 0.5 : 0) : dv;
+    if (hitDv > 0.3) {
+      this.hitAcc += hitDv / tough;
+      const over = Math.max(0, this.hitAcc - BODY_HIT_FREE), was = Math.max(0, this.hitPeak - BODY_HIT_FREE);
+      if (over > was) {
+        const inc = over - was;
+        this.hitPeak = this.hitAcc;
+        const before = this.bodyDamage;
+        this.bodyDamage = Math.min(1, this.bodyDamage + inc * BODY_PER_DV);
+        for (const step of [0.3, 0.6, 0.9]) if (before < step && this.bodyDamage >= step) this.onBodyDamage?.(step);
+        if (this.dents) {
+          // dent the panel nearest the contact (wheels and wings stick out past the body), pushed in toward the middle
+          const z = Math.max(-2.6, Math.min(2.9, lp.z));
+          const half = z > 1.0 ? 0.22 : z > -1.45 ? (z > 0.5 ? 0.42 : 0.76) : 0.34;
+          const c = new Vector3(Math.max(-half, Math.min(half, lp.x)), Math.max(0.15, Math.min(0.85, lp.y)), z);
+          const inLocal = new Vector3(-c.x, 0.45 - c.y, -c.z * 0.25);
+          if (inLocal.lengthSquared() < 1e-4) inLocal.set(0, -1, 0);
+          const M = this.vis.root.getWorldMatrix();
+          const inward = Vector3.TransformNormal(inLocal.normalize(), M).normalize();
+          this.dents.dent(Vector3.TransformCoordinates(c, M), inward, Math.min(0.12, inc * 0.03), 0.45 + Math.min(0.4, this.hitAcc * 0.025));
+        }
+      }
+    }
   }
 
   detach(key: PartKey, normal: Vector3, dv: number) {

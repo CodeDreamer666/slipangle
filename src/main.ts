@@ -15,6 +15,7 @@ import { Race, RacingLine, RaceCar } from './race';
 import { DRIVERS, TEAMS } from './teams';
 import { Vehicle, Inputs } from './vehicle';
 import { Input } from './input';
+import { BodyDents } from './dent';
 import { setupTouch } from './touch';
 import { ChaseCam } from './camera';
 import { Cockpit } from './cockpit';
@@ -151,6 +152,7 @@ class Game {
 
   constructor(public scene: Scene, public env: Env, public T: Track, public car: CarVisual, public tex: { smokeTex: Texture; sparkTex: Texture; concreteN: Texture }) {
     this.vehicle = new Vehicle(scene, car, T, { steering: true, abs: true, tc: true });
+    this.vehicle.dents = new BodyDents([car.body, car.nose]);
     this.vehicle.arcade = true;
     this.vehicle.brakeBias = 0.58; // fixed: the brake bias key was removed
     this.cam = new ChaseCam(scene);
@@ -250,6 +252,14 @@ class Game {
       }
     };
     v.onScrape = (p, k) => { this.fx.floorSparks(p, v.body.getLinearVelocity(), k); this.sound.scrape(k); };
+    v.onBodyDamage = level => {
+      if (mode !== 'tt' && mode !== 'race') return;
+      const fix = mode === 'race' && this.gpRace ? '' : ' Press R to fix the car.';
+      if (level >= 0.6 && mode === 'race' && this.gpRace && this.repairArmed && !this.repairUsed) { this.pendingRepair = true; this.flash('Heavy body damage. Your repair fixed the car.', 4); return; }
+      if (level >= 0.9) this.flash('The car is wrecked: very little power or grip left.' + fix, 4);
+      else if (level >= 0.6) this.flash('Heavy body damage: the car is losing power and grip.' + fix, 4);
+      else this.flash('Body damaged: a little less power and grip.', 3);
+    };
     v.onDetach = (key, node) => {
       this.fx.sparkAt(node.getAbsolutePosition(), 25, v.body.getLinearVelocity().scale(0.4));
       if (mode === 'tt' || mode === 'race') {
@@ -347,6 +357,8 @@ class Game {
     const v = this.vehicle; const M = this.car.root.getWorldMatrix();
     const right = Vector3.TransformNormal(Vector3.Right(), M).normalize();
     let kerb = false;
+    // a badly smashed body smokes from the engine cover
+    if (v.bodyDamage > 0.55 && Math.random() < (v.bodyDamage - 0.45) * 0.6) this.fx.engineSmoke(Vector3.TransformCoordinates(new Vector3(0, 0.85, -1.7), M), v.bodyDamage);
     v.wheels.forEach((w, i) => {
       if (!w.attached || !w.contact) { this.fx.skidMark(i, w.contactPoint, right, w.W, 0); return; }
       const s = Math.hypot(w.slipK / 0.1, Math.tan(w.slipA) / 0.095);
