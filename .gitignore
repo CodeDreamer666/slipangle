@@ -17,3 +17,5 @@ src/generated/
 .tyrewall-test.mjs
 .wheel-test.mjs
 .visuals-test.mjs
+.race-test2.mjs
+.ss.mjs

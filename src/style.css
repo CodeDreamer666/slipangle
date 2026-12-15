@@ -153,10 +153,6 @@ input[type=range] { width: 100%; accent-color: var(--yellow); }
 #gear { font-size: 52px; font-weight: 700; line-height: 1; }
 #gBox { margin-top: 4px; text-align: right; font-size: 13px; color: var(--ink-2); }
 #gval { font-size: 17px; color: var(--ink); }
-#aids { display: flex; gap: 3px; }
-#aids span { padding: 3px 8px; font-size: 12px; font-weight: 600; background: var(--board); color: #6f747a; border-radius: 2px; }
-#aids span.on { color: var(--ink); }
-#aids span.active { background: var(--yellow); color: var(--plate-ink); }
 
 #keysHint { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: min(560px, 50vw); padding: 7px 12px; font-size: 13px; line-height: 1.4; text-align: center; background: var(--board); color: var(--ink-2); border-radius: 2px; transition: opacity 1s; }
 #replayBadge { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); padding: 6px 16px; font-family: var(--sign); font-size: 22px; font-weight: 700; background: var(--red); color: var(--ink); border-radius: 2px; }
@@ -186,6 +182,54 @@ input[type=range] { width: 100%; accent-color: var(--yellow); }
 #raceTable td.n { text-align: right; font-family: var(--sign); font-size: 16px; font-variant-numeric: tabular-nums; }
 #raceTable .bar { display: inline-block; width: 4px; height: 12px; margin-right: 8px; vertical-align: -1px; }
 #raceResult .btnrow .btn { flex: 1; }
+
+/* ---------------- Grand Prix ---------------- */
+.panel.gp { width: min(860px, 96vw); }
+.gphead { display: flex; align-items: flex-start; justify-content: space-between; }
+.gphead .lbl { font-family: var(--sign); font-size: 20px; color: var(--ink); padding-top: 4px; }
+.gpgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.gpgrid section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+/* the next race is a white plate: the country is the one big thing on the screen */
+.nextplate { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 10px; padding: 12px 14px; background: var(--plate); color: var(--plate-ink); }
+.nextplate .country { grid-column: 1 / -1; font-family: var(--sign); font-stretch: condensed; font-size: 42px; font-weight: 700; line-height: 0.95; }
+.nextplate .lbl { color: #5c6066; justify-self: end; font-size: 14px; }
+.nextplate .wx { justify-self: start; }
+/* weather tags: plain words on a flat colour; rain is the flag blue */
+.wx { display: inline-block; padding: 1px 7px; font-size: 13px; font-weight: 600; border-radius: 2px; background: var(--board-2); color: var(--ink); }
+.wx.dry { background: #e8e9ea; color: var(--plate-ink); }
+.wx.damp { background: #7d8da0; color: #fff; }
+.wx.wet { background: var(--blue); color: #fff; }
+.nextplate .wx.dry { background: var(--yellow); }
+/* tyre sets: the sidewall colour as a ring, like the real compound markings */
+#gpTyres { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; }
+.tyre { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 2px 7px; border: 0; background: var(--board-2); color: var(--ink); font-size: 12px; cursor: pointer; }
+.tyre i { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; border: 4px solid; background: #15161a; font-style: normal; font-family: var(--sign); font-size: 14px; font-weight: 700; color: #fff; }
+.tyre b { font-weight: 500; color: var(--ink-2); }
+.tyre:hover { background: #44484d; }
+.tyre.on { background: var(--plate); color: var(--plate-ink); }
+.tyre.on b { color: #4a4e53; }
+.tyre:disabled { opacity: 0.35; cursor: default; }
+.gpmoney { display: flex; align-items: baseline; justify-content: space-between; padding: 8px 12px; background: var(--board-2); }
+.gpmoney .num { font-size: 26px; font-weight: 700; color: var(--ink); }
+.gptable { width: 100%; border-collapse: collapse; font-size: 13px; }
+.gptable td { padding: 3px 6px; white-space: nowrap; }
+.gptable td:nth-child(2) { width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.gptable tr:nth-child(odd) td { background: var(--board-2); }
+.gptable tr.me td, .gptable tr.next td { background: var(--yellow); color: var(--plate-ink); }
+.gptable td.n { text-align: right; font-family: var(--sign); font-size: 15px; font-variant-numeric: tabular-nums; }
+.gptable .bar { display: inline-block; width: 4px; height: 11px; margin-right: 7px; vertical-align: -1px; }
+.gptable .ty { display: inline-block; min-width: 16px; text-align: center; font-size: 12px; background: #15161a; color: #fff; border-radius: 50%; }
+.calwrap { max-height: 240px; overflow-y: auto; }
+.shoprow { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: var(--board-2); margin-bottom: 3px; }
+.shoprow .sh { display: flex; justify-content: space-between; align-items: center; font-size: 17px; }
+.pips { display: flex; gap: 3px; }
+.pips i { width: 22px; height: 8px; background: var(--line); }
+.pips i.on { background: var(--yellow); }
+.shoprow .btn { text-align: center; }
+.endplate { display: flex; align-items: baseline; justify-content: space-between; padding: 10px 14px; background: var(--plate); color: var(--plate-ink); }
+.endplate .num { font-size: 56px; font-weight: 700; line-height: 1; }
+.endplate .lbl { color: #5c6066; }
+@media (max-width: 760px) { .gpgrid { grid-template-columns: 1fr; } .nextplate .country { font-size: 32px; } }
 
 /* controls list in the pause menu */
 #pause { width: min(480px, 94vw); }

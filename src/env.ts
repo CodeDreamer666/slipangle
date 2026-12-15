@@ -15,11 +15,13 @@ export interface Env {
   addCaster(m: AbstractMesh): void;
   setCameras(cams: Camera[]): void;
   setDof(on: boolean, focus?: number): void;
+  /** Light and sky for the race weather: clear sun, a damp grey day, or rain cloud. */
+  setWeather(w: 'dry' | 'damp' | 'wet'): void;
 }
 
 // Sun direction chosen to match the warm low sun in the HDRI (azimuth), raised a bit for nicer shading.
 export const SUN_AZIMUTH = 2.35; // radians, rotation of the sky
-export const SUN_ELEV = 0.40;
+export const SUN_ELEV = 0.80;   // a high afternoon sun, as in most onboard race footage: short, soft shadows
 
 export async function createEnv(scene: Scene, q: Quality, hdrUrl: string): Promise<Env> {
   scene.clearColor = new Color4(0.62, 0.70, 0.80, 1);
@@ -27,16 +29,16 @@ export async function createEnv(scene: Scene, q: Quality, hdrUrl: string): Promi
   const hdr = new HDRCubeTexture(hdrUrl, scene, 128, false, true, false, true);
   hdr.rotationY = SUN_AZIMUTH;
   scene.environmentTexture = hdr;
-  scene.environmentIntensity = 1.5;   // sky light without its sun is dimmer: lift it so shadows are dark but not black
+  scene.environmentIntensity = 1.4;   // sky light without its sun is dimmer: lift it so shadows are dark but not black
   await new Promise<void>(res => { if (hdr.isReady()) res(); else hdr.onLoadObservable.addOnce(() => res()); });
 
   // Sun: direction from azimuth (rotation of the HDR) and elevation
   const dir = new Vector3(-Math.sin(SUN_AZIMUTH + 0.0) * Math.cos(SUN_ELEV), -Math.sin(SUN_ELEV), -Math.cos(SUN_AZIMUTH + 0.0) * Math.cos(SUN_ELEV));
   const sun = new DirectionalLight('sun', dir, scene);
-  sun.intensity = 4.4;   // the sky light no longer carries its own sun (see tools/embed-hdr.mjs)
-  sun.diffuse = new Color3(1.0, 0.86, 0.70);
+  sun.intensity = 4.2;   // the sky light no longer carries its own sun (see tools/embed-hdr.mjs)
+  sun.diffuse = new Color3(1.0, 0.95, 0.88);   // near-white daylight, not a warm sunset
   sun.position = dir.scale(-300);
-  createSky(scene, dir);
+  const sky = createSky(scene, dir);
   // a soft fill from the sky, so the shaded side of things keeps its colour
   const hemi = new HemisphericLight('fill', new Vector3(0, 1, 0), scene);
   hemi.intensity = 0.18; hemi.diffuse = new Color3(0.85, 0.9, 1.0); hemi.groundColor = new Color3(0.35, 0.38, 0.3);
@@ -56,7 +58,7 @@ export async function createEnv(scene: Scene, q: Quality, hdrUrl: string): Promi
 
   // a light fog only far away, to blend the ground into the horizon (about 5% at 1 km)
   scene.fogMode = Scene.FOGMODE_EXP2;
-  scene.fogDensity = 0.00022;
+  scene.fogDensity = 0.00012;
   scene.fogColor = new Color3(0.66, 0.72, 0.80);
 
   const env: Env = {
@@ -83,6 +85,20 @@ export async function createEnv(scene: Scene, q: Quality, hdrUrl: string): Promi
       p.chromaticAberrationEnabled = false;
       p.grainEnabled = false;
       env.pipeline = p;
+    },
+    setWeather(w) {
+      const W = {
+        dry: { sun: 4.2, env: 1.4, dark: 0.4, zen: [0.16, 0.36, 0.68], hor: [0.68, 0.75, 0.83], cover: 0 },
+        damp: { sun: 2.4, env: 1.3, dark: 0.62, zen: [0.36, 0.43, 0.53], hor: [0.71, 0.74, 0.78], cover: 0.6 },
+        wet: { sun: 1.3, env: 1.12, dark: 0.85, zen: [0.40, 0.43, 0.48], hor: [0.60, 0.62, 0.65], cover: 1 },
+      }[w];
+      sun.intensity = W.sun; scene.environmentIntensity = W.env; shadows.darkness = W.dark;
+      const m = sky.material as any;
+      m.setColor3('zenith', new Color3(...W.zen as [number, number, number]));
+      m.setColor3('horizon', new Color3(...W.hor as [number, number, number]));
+      m.setFloat('cover', W.cover);
+      scene.fogColor = new Color3(...W.hor as [number, number, number]);
+      scene.clearColor = new Color4(W.hor[0], W.hor[1], W.hor[2], 1);
     },
     setDof(on, focus = 8000) {
       if (!env.pipeline) return;

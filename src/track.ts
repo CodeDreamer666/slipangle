@@ -32,7 +32,9 @@ const CTRL: [number, number][] = [
   [130, -230], [60, -200], [15, -130],
 ];
 
-export type Surface = 'road' | 'kerb' | 'grass' | 'gravel';
+/** Width of the plain tarmac strip outside the white line, all round the lap. */
+export const APRON = 1.0;
+export type Surface = 'road' | 'kerb' | 'grass' | 'gravel' | 'runoff';
 
 export interface Track {
   id: string; name: string;
@@ -42,7 +44,8 @@ export interface Track {
   dist: Float32Array; length: number;
   curv: Float32Array;                    // signed curvature (+ = left turn)
   kerbL: Uint8Array; kerbR: Uint8Array;  // kerb present on left / right
-  gravelL: Float32Array; gravelR: Float32Array; // gravel trap width
+  gravelL: Float32Array; gravelR: Float32Array; // run-off width outside the kerb (painted tarmac, or gravel where trapL/R is set)
+  trapL: Uint8Array; trapR: Uint8Array;  // 1 where the run-off is a gravel trap (a few fast corners only)
   barrierL: Float32Array; barrierR: Float32Array; // barrier lateral offset
   /** How far out to each side the ground belongs to this part of the track, before another part of the circuit is
    *  closer (capped at 120 m). Barriers, billboards and trees stay inside it. */
@@ -217,14 +220,32 @@ export function buildTrackData(id = 'marrowdale'): Track {
   const gravelL = new Float32Array(n), gravelR = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const c = curv[i];
-    if (Math.abs(c) > 1 / (260 * S)) {
-      for (let k = -20; k <= 20; k++) { const j = (i + k + n) % n; kerbL[j] = 1; kerbR[j] = 1; }
-    }
     if (Math.abs(c) > 1 / (200 * S)) {
       // gravel on the outside of the corner, extended past the exit
       for (let k = -14; k <= 56; k++) {
         const j = (i + k + n) % n; const w = 30;
         if (c > 0) gravelR[j] = Math.max(gravelR[j], w); else gravelL[j] = Math.max(gravelL[j], w);
+      }
+    }
+  }
+  // kerbs only at corners, as on real circuits: one on the inside at the apex, one on the outside from the apex to
+  // just past the exit. Each corner is a run of samples tighter than about 240 m radius; its apex is the tightest point.
+  {
+    const thr = 1 / (170 * S);
+    let st = -1;
+    // start the scan on a straight so no corner is cut in two
+    let s0 = 0; while (s0 < n && Math.abs(curv[s0]) > thr) s0++;
+    for (let s2 = s0; s2 <= s0 + n; s2++) {
+      const i = s2 % n; const on = s2 < s0 + n && Math.abs(curv[i]) > thr;
+      if (on && st < 0) st = s2;
+      if (!on && st >= 0) {
+        let apex = st, sum = 0;
+        for (let k = st; k < s2; k++) { if (Math.abs(curv[k % n]) > Math.abs(curv[apex % n])) apex = k; sum += curv[k % n]; }
+        const inside = sum > 0 ? kerbL : kerbR, outside = sum > 0 ? kerbR : kerbL;
+        const half = Math.max(8, Math.min(16, Math.round((s2 - st) / 3)));
+        for (let k = apex - half; k <= apex + half; k++) inside[((k % n) + n) % n] = 1;
+        for (let k = apex + 2; k <= s2 + 10; k++) outside[((k % n) + n) % n] = 1;
+        st = -1;
       }
     }
   }
@@ -238,6 +259,27 @@ export function buildTrackData(id = 'marrowdale'): Track {
   }
   // smooth gravel widths so traps have soft ends
   boxSmooth(gravelL, 8); boxSmooth(gravelR, 8);
+  // most run-off is painted tarmac; real gravel stays only at the three fastest corners (the widest bends that
+  // still need run-off), on the outside, from the turn-in to past the exit
+  const trapL = new Uint8Array(n), trapR = new Uint8Array(n);
+  if (real) {
+    const thr = 1 / (200 * S);
+    const groups: { a: number; b: number; peak: number; side: number }[] = [];
+    let start = -1;
+    for (let s2 = 0; s2 <= n; s2++) {
+      const i = s2 % n; const on = s2 < n && Math.abs(curv[i]) > thr && !inPit(i);
+      if (on && start < 0) start = s2;
+      if (!on && start >= 0) {
+        let peak = 0, sum = 0; for (let k = start; k < s2; k++) { peak = Math.max(peak, Math.abs(curv[k % n])); sum += curv[k % n]; }
+        groups.push({ a: start, b: s2, peak, side: sum > 0 ? -1 : 1 });
+        start = -1;
+      }
+    }
+    // fastest = gentlest peak bend; it must still be a real corner (at least 20 m long)
+    groups.filter(g => g.b - g.a >= 10).sort((x, y) => x.peak - y.peak).slice(0, 3).forEach(g => {
+      for (let k = g.a - 14; k <= g.b + 56; k++) { const j = ((k % n) + n) % n; (g.side > 0 ? trapL : trapR)[j] = 1; }
+    });
+  }
   // pit buildings go on the side of the straight with more room
   let roomL = 0, roomR = 0;
   for (let i = 0; i < n; i++) if (inPit(i)) { roomL += Math.min(freeL[i], 90); roomR += Math.min(freeR[i], 90); }
@@ -282,7 +324,7 @@ export function buildTrackData(id = 'marrowdale'): Track {
   const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, radius = Math.hypot(x1 - x0, z1 - z0) / 2;
 
   const track: Track = {
-    id, name, n, px, pz, tx, tz, dist, length, curv, kerbL, kerbR, gravelL, gravelR, barrierL, barrierR, freeL, freeR,
+    id, name, n, px, pz, tx, tz, dist, length, curv, kerbL, kerbR, gravelL, gravelR, trapL, trapR, barrierL, barrierR, freeL, freeR,
     pitFrom, pitTo, pitSide, crashD, cx, cz, radius, inPit, meshes: [], shadowCasters: [],
     query(x, z, hint) {
       let best = hint, bd = Infinity;
@@ -301,8 +343,11 @@ export function buildTrackData(id = 'marrowdale'): Track {
       let surface: Surface = 'grass';
       if (a <= ROAD_HALF) surface = 'road';
       else if (a <= ROAD_HALF + KERB_W && (lat > 0 ? kerbL[i] : kerbR[i])) surface = 'kerb';
-      else if (a <= ROAD_HALF + KERB_W) surface = 'grass';
-      else if (a <= ROAD_HALF + KERB_W + (lat > 0 ? gravelL[i] : gravelR[i]) && (lat > 0 ? gravelL[i] : gravelR[i]) > 2) surface = 'gravel';
+      else {
+        const gw = lat > 0 ? gravelL[i] : gravelR[i], trap = lat > 0 ? trapL[i] : trapR[i];
+        if (gw > 2 && a <= ROAD_HALF + KERB_W + 0.6 + gw) surface = trap && a > ROAD_HALF + KERB_W + 0.6 ? 'gravel' : 'runoff';
+        else if (a <= ROAD_HALF + APRON) surface = 'runoff';   // a strip of tarmac beside the white line all round
+      }
       // tarmac run-off along the pit straight
       if (surface === 'grass' && inPit(i) && a < ROAD_HALF + 6) surface = 'road';
       return { i, lat, surface, d: dist[i] };
@@ -364,6 +409,21 @@ function kerbTexture(scene: Scene): DynamicTexture {
   g.fillStyle = '#efefe9'; g.fillRect(0, 128, 64, 128);
   for (let i = 0; i < 400; i++) { g.fillStyle = `rgba(40,30,25,${Math.random() * 0.12})`; g.fillRect(Math.random() * 64, Math.random() * 256, 3, 3); }
   dt.update(true); dt.wrapU = Texture.CLAMP_ADDRESSMODE;
+  return dt;
+}
+
+/** Run-off paint: dark tarmac with red and white bands across it every few metres, as at modern circuits. The bands
+ *  make the run-off clearly not the track, and the car on it only loses a little speed (see SURF_MU/SURF_DRAG). */
+function runoffTexture(scene: Scene): DynamicTexture {
+  const dt = new DynamicTexture('runoffTex', { width: 256, height: 256 }, scene, true);
+  const g = dt.getContext() as CanvasRenderingContext2D;
+  g.fillStyle = '#3d3f42'; g.fillRect(0, 0, 256, 256);
+  // u = across (256 px = 24 m), v = along (256 px = 24 m): angled bands 2 m wide, red then white
+  g.save(); g.translate(128, 128); g.rotate(-0.5); g.translate(-256, -256);
+  for (let y = -64; y < 768; y += 64) { g.fillStyle = '#a3262a'; g.fillRect(0, y, 512, 21); g.fillStyle = '#d9d9d4'; g.fillRect(0, y + 21, 512, 11); }
+  g.restore();
+  for (let i = 0; i < 900; i++) { g.fillStyle = `rgba(20,20,22,${Math.random() * 0.16})`; g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2); }
+  dt.update(true);
   return dt;
 }
 
@@ -448,6 +508,13 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
     m.material = road; m.receiveShadows = true; meshes.push(m);
   }
 
+  // a plain tarmac strip beside the road all round (under the kerbs and the painted run-off)
+  for (const side of [1, -1]) {
+    const m = ribbon('apron', scene, T, [{ lat: side * (ROAD_HALF - 0.05), y: -0.006 }, { lat: side * (ROAD_HALF + APRON), y: -0.006 }], null, 6);
+    if (side < 0) m.flipFaces();
+    m.material = road; m.receiveShadows = true; meshes.push(m);
+  }
+
   // --------------- painted lines ---------------
   const paint = new PBRMaterial('linePaint', scene);
   paint.albedoColor = new Color3(0.85, 0.85, 0.82); paint.metallic = 0; paint.roughness = 0.55; paint.metallicF0Factor = 0.6;
@@ -474,7 +541,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   // --------------- kerbs ---------------
   const kerbMat = new PBRMaterial('kerb', scene);
   kerbMat.albedoTexture = kerbTexture(scene); kerbMat.metallic = 0; kerbMat.roughness = 0.5; kerbMat.metallicF0Factor = 0.6;
-  kerbMat.bumpTexture = tex.concreteN; (kerbMat.bumpTexture as Texture).level = 0.3;
+  kerbMat.bumpTexture = tex.concreteN;
   for (const side of [1, -1]) {
     const flags = side > 0 ? T.kerbL : T.kerbR;
     const L = [ROAD_HALF, ROAD_HALF + 0.35, ROAD_HALF + 0.9, ROAD_HALF + KERB_W];
@@ -492,12 +559,29 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
     const start = (i: number) => side * (ROAD_HALF + KERB_W + 0.6);
     const end = (i: number) => side * (ROAD_HALF + KERB_W + 0.6 + Math.max(0, gw[i]));
     const offs = side > 0 ? [{ lat: start, y: 0.012 }, { lat: end, y: 0.012 }] : [{ lat: end, y: 0.012 }, { lat: start, y: 0.012 }];
-    const m = ribbon('gravel', scene, T, offs, null, 5, (s) => gw[s] > 1.5);
+    const tr = side > 0 ? T.trapL : T.trapR;
+    const m = ribbon('gravel', scene, T, offs, null, 5, (s) => gw[s] > 1.5 && tr[s] === 1 && tr[(s + 1) % T.n] === 1);
     // use world-space-like UVs for gravel
     const p = m.getVerticesData('position')!; const uv = m.getVerticesData('uv')!;
     for (let k = 0; k < uv.length / 2; k++) { uv[2 * k] = p[3 * k] / 5; uv[2 * k + 1] = p[3 * k + 2] / 5; }
     m.setVerticesData('uv', uv);
     m.material = gravel; m.receiveShadows = true; meshes.push(m);
+  }
+
+  // --------------- painted tarmac run-off (everywhere else there is run-off) ---------------
+  const ro = new PBRMaterial('runoffPaint', scene);
+  ro.albedoTexture = runoffTexture(scene); ro.metallic = 0; ro.roughness = 0.82; ro.metallicF0Factor = 0.5;
+  for (const side of [1, -1]) {
+    const gw = side > 0 ? T.gravelL : T.gravelR; const tr = side > 0 ? T.trapL : T.trapR;
+    const start = () => side * (ROAD_HALF + 0.02);
+    const end = (i: number) => side * (ROAD_HALF + KERB_W + 0.6 + (tr[i] ? 0 : Math.max(0, gw[i])));
+    const offs = side > 0 ? [{ lat: start, y: -0.004 }, { lat: end, y: -0.004 }] : [{ lat: end, y: -0.004 }, { lat: start, y: -0.004 }];
+    const m = ribbon('runoffPaint', scene, T, offs, side > 0 ? [0, 1] : [1, 0], 24, (s) => gw[s] > 1.5 && gw[(s + 1) % T.n] > 1.5 && !T.inPit(s));
+    // across: 1 = 24 m of stripe pattern, so the stripes keep their size whatever the run-off width
+    const uv = m.getVerticesData('uv')!;
+    for (let k = 0; k < uv.length / 2; k++) { const i = Math.floor(k / 2) % T.n; const w = ROAD_HALF + KERB_W + 0.6 + (tr[i] ? 0 : Math.max(0, gw[i])) - ROAD_HALF; uv[2 * k] *= w / 24; }
+    m.setVerticesData('uv', uv);
+    m.material = ro; m.receiveShadows = true; meshes.push(m);
   }
 
   // --------------- ground (grass) with macro variation baked into a large overlay ---------------
@@ -509,6 +593,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   (gm.albedoTexture as Texture).uScale = (gm.albedoTexture as Texture).vScale = G / 7;
   (gm.bumpTexture as Texture).uScale = (gm.bumpTexture as Texture).vScale = G / 7;
   gm.metallic = 0; gm.roughness = 0.92; gm.environmentIntensity = 0.8; gm.metallicF0Factor = 0.4;
+  gm.albedoColor = new Color3(0.95, 0.86, 0.84);   // tone the green down a little, as it looks on race footage
   // macro overlay: mowing stripes + large scale colour variation (as a lightmap on UV2)
   const MT = 1024;
   const macro = new DynamicTexture('grassMacro', { width: MT, height: MT }, scene, true);

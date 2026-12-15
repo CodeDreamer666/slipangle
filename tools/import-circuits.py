@@ -10,12 +10,27 @@ Run: python3 tools/import-circuits.py
 import json, math, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CIRCUITS = [  # (file, game id, name shown in the game)
-    ('it-1922', 'italy', 'Italy'),
-    ('be-1925', 'belgium', 'Belgium'),
-    ('gb-1948', 'britain', 'Great Britain'),
-    ('at-1969', 'austria', 'Austria'),
+CIRCUITS = [  # (file, game id, name shown in the game), in Grand Prix order
+    ('au-1953', 'australia', 'Australia'),
+    ('cn-2004', 'china', 'China'),
     ('bh-2002', 'bahrain', 'Bahrain'),
+    ('sa-2021', 'saudi', 'Saudi Arabia'),
+    ('mc-1929', 'monaco', 'Monaco'),
+    ('es-1991', 'spain', 'Spain'),
+    ('ca-1978', 'canada', 'Canada'),
+    ('at-1969', 'austria', 'Austria'),
+    ('gb-1948', 'britain', 'Great Britain'),
+    ('be-1925', 'belgium', 'Belgium'),
+    ('hu-1986', 'hungary', 'Hungary'),
+    ('nl-1948', 'netherlands', 'Netherlands'),
+    ('it-1922', 'italy', 'Italy'),
+    ('az-2016', 'azerbaijan', 'Azerbaijan'),
+    ('sg-2008', 'singapore', 'Singapore'),
+    ('us-2012', 'usa', 'United States'),
+    ('mx-1962', 'mexico', 'Mexico'),
+    ('br-1940', 'brazil', 'Brazil'),
+    ('qa-2004', 'qatar', 'Qatar'),
+    ('ae-2009', 'uae', 'United Arab Emirates'),
 ]
 R = 6371008.8
 

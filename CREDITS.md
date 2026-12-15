@@ -10,7 +10,7 @@ Slipangle is an original game. The game name, the Marrowdale Ring circuit, the t
 
 CC0 needs no credit; the author is still named in the in-game Credits screen.
 
-| Real circuit centre lines: Italy, Belgium, Great Britain, Austria, Bahrain | `src/circuitData.ts` (made from `tools/circuits/*.geojson` by `tools/import-circuits.py`) | https://github.com/bacinger/f1-circuits | Tomislav Bacinger | MIT (`tools/circuits/LICENSE.md`) |
+| Real circuit centre lines: Australia, China, Bahrain, Saudi Arabia, Monaco, Spain, Canada, Austria, Great Britain, Belgium, Hungary, Netherlands, Italy, Azerbaijan, Singapore, United States, Mexico, Brazil, Qatar, United Arab Emirates (commit fda4a2f) | `src/circuitData.ts` (made from `tools/circuits/*.geojson` by `tools/import-circuits.py`) | https://github.com/bacinger/f1-circuits | Tomislav Bacinger | MIT (`tools/circuits/LICENSE.md`) |
 
 MIT needs its copyright notice and licence text kept with copies. Both are in `tools/circuits/LICENSE.md` and in the in-game Credits screen. Only the shape of each circuit is used. The data's README says the first lines were traced on a public Google My Maps map; that source cannot be checked here. Elevation, track width, kerbs, run-off, barriers and buildings are not from the data and are not real.
 

@@ -98,7 +98,7 @@ if (!process.argv.includes('solo')) {
   let prevPos = cars.map(c => c.pos);
   const posLog: string[] = [];
   const noInput: Inputs = { throttle: 0, brake: 0, steer: 0 };
-  while (race.time < laps * Math.max(75, T.length / 50) + 40) {
+  while (race.time < laps * Math.max(110, T.length / 35) + 60) {
     const a = performance.now();
     race.preStep(FIXED, noInput); pe._step(FIXED); race.postStep(FIXED);
     stepMs += performance.now() - a; steps++;

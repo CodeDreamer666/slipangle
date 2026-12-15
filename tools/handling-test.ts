@@ -20,9 +20,11 @@ const mk = (n: string) => new Mesh(n, scene);
 const wheels = [0, 1, 2, 3].map(i => { const pivot = new TransformNode('p' + i, scene); const spin = new TransformNode('s' + i, scene); spin.parent = pivot; return { pivot, spin, meshes: [], arms: [], front: i < 2, left: i % 2 === 1 }; });
 const root = mk('car');
 const vis: any = { root, body: mk('body'), nose: mk('nose'), frontWing: mk('fw'), rearWing: mk('rw'), wheels, mats: {}, allMeshes: [] };
-const track: any = { query: () => ({ i: 0, surface: 'road', lat: 0, d: 0 }) };
+// HALF=1: the two wheels on one side run on grass (a car dropping two wheels off the road)
+const track: any = { query: (x: number) => ({ i: 0, surface: process.env.HALF && x < 0 ? (process.env.HALF === 'gravel' ? 'gravel' : 'grass') : 'road', lat: 0, d: 0 }) };
 const aidsOn = !process.argv.includes('noaids');
 const car = new Vehicle(scene, vis, track, { steering: aidsOn, abs: aidsOn, tc: aidsOn });
+car.arcade = process.argv.includes('arcade');
 const pe: any = scene.getPhysicsEngine();
 const FIXED = 1 / 120;
 pe.setTimeStep(FIXED); // same fixed world step as the game (main.ts)
