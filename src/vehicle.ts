@@ -36,15 +36,15 @@ const MU0 = 1.75, ALPHA_P = 0.095, KAPPA_P = 0.10;
 const REAR_MU = 1.08, ALPHA_PR = 0.085;
 const MF_B = 1.10, MF_C = 1.85, MF_E = 0.15;
 const L_REST = 0.12;
-const SURF_MU: Record<Surface, number> = { road: 1, kerb: 1, grass: 0.58, gravel: 0.42, runoff: 0.92 };
+const SURF_MU: Record<Surface, number> = { road: 1, kerb: 1, grass: 0.58, gravel: 0.42, runoff: 0.92, sand: 0.45 };
 // The player's arcade car: off the road it still grips evenly front and rear, so it slows down but never spins.
-const ARCADE_MU: Record<Surface, number> = { road: 1, kerb: 1, grass: 0.8, gravel: 0.7, runoff: 0.95 };
+const ARCADE_MU: Record<Surface, number> = { road: 1, kerb: 1, grass: 0.8, gravel: 0.7, runoff: 0.95, sand: 0.72 };
 // Extra rolling drag per wheel off the road, in newtons: a fixed part plus a part that grows with speed, up to a cap.
 // Gravel slows a fast car hard (about 1 g) but still lets a car crawl out under power, at up to about 35 km/h, like
 // real F1 gravel traps. (A fixed 1700 N per wheel used to be more than the rear tyres could push on gravel, so a car
 // that stopped in a trap could never drive out.)
 const SURF_DRAG: Record<Surface, [number, number, number]> = {
-  road: [0, 0, 0], kerb: [0, 0, 0], grass: [250, 0, 250], gravel: [140, 62, 1800], runoff: [60, 4, 260],
+  road: [0, 0, 0], kerb: [0, 0, 0], grass: [250, 0, 250], gravel: [140, 62, 1800], runoff: [60, 4, 260], sand: [180, 45, 1300],
 };
 
 function mf(s: number) { const bs = MF_B * s; return Math.sin(MF_C * Math.atan(bs - MF_E * (bs - Math.atan(bs)))); }
@@ -383,7 +383,7 @@ export class Vehicle {
       wh.hint = qy.i; wh.surface = qy.surface;
       let bump = 0;
       if (qy.surface === 'kerb') { wh.kerbPhase += Math.abs(this.fwdSpeed) * dt; bump = 0.016 + 0.006 * Math.sin(wh.kerbPhase * Math.PI * 2 / 1.0); }  // a small rumble, never a launch
-      else if (qy.surface === 'gravel') bump = 0.004 * Math.sin(this.time * 90 + wh.hard.x * 10);
+      else if (qy.surface === 'gravel' || qy.surface === 'sand') bump = 0.004 * Math.sin(this.time * 90 + wh.hard.x * 10);
       else if (qy.surface === 'grass') bump = 0.006 * Math.sin(this.time * 31 + wh.hard.z * 7);
       wh.comp = Math.max(0, rayLen - hitDist + bump);
       if (wh.comp <= 0) { wh.contact = false; wh.load = 0; this.spinFree(wh, dt, wh.front ? 0 : driveT / 2, brake); continue; }

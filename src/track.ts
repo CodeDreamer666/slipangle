@@ -10,6 +10,8 @@ import {
 import { build } from './geom';
 import { Quality } from './settings';
 import { REAL_CIRCUITS } from './circuitData';
+import { venueStyle, VenueStyle } from './venues';
+import { trackDistance, beyondBarrier, buildWater, buildBuildings } from './scenery';
 
 export const ROAD_HALF = 7.5;
 export const KERB_W = 1.4;
@@ -34,7 +36,7 @@ const CTRL: [number, number][] = [
 
 /** Width of the plain tarmac strip outside the white line, all round the lap. */
 export const APRON = 1.0;
-export type Surface = 'road' | 'kerb' | 'grass' | 'gravel' | 'runoff';
+export type Surface = 'road' | 'kerb' | 'grass' | 'gravel' | 'runoff' | 'sand';
 
 export interface Track {
   id: string; name: string;
@@ -45,7 +47,10 @@ export interface Track {
   curv: Float32Array;                    // signed curvature (+ = left turn)
   kerbL: Uint8Array; kerbR: Uint8Array;  // kerb present on left / right
   gravelL: Float32Array; gravelR: Float32Array; // run-off width outside the kerb (painted tarmac, or gravel where trapL/R is set)
-  trapL: Uint8Array; trapR: Uint8Array;  // 1 where the run-off is a gravel trap (a few fast corners only)
+  /** What the run-off is made of: 0 painted tarmac, 1 a gravel trap, 2 grass (set per venue, see venues.ts). */
+  trapL: Uint8Array; trapR: Uint8Array;
+  /** The venue: ground, run-off, trees, buildings, water and hills around this circuit. */
+  style: VenueStyle;
   barrierL: Float32Array; barrierR: Float32Array; // barrier lateral offset
   /** How far out to each side the ground belongs to this part of the track, before another part of the circuit is
    *  closer (capped at 120 m). Barriers, billboards and trees stay inside it. */
@@ -217,14 +222,39 @@ export function buildTrackData(id = 'marrowdale'): Track {
   const capL = minFilter(freeL, 12), capR = minFilter(freeR, 12);
 
   const kerbL = new Uint8Array(n), kerbR = new Uint8Array(n);
+  const style = venueStyle(id);
   const gravelL = new Float32Array(n), gravelR = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const c = curv[i];
-    if (Math.abs(c) > 1 / (200 * S)) {
-      // gravel on the outside of the corner, extended past the exit
-      for (let k = -14; k <= 56; k++) {
-        const j = (i + k + n) % n; const w = 30;
-        if (c > 0) gravelR[j] = Math.max(gravelR[j], w); else gravelL[j] = Math.max(gravelL[j], w);
+  const trapL = new Uint8Array(n), trapR = new Uint8Array(n);
+  {
+    // corners: runs of samples tighter than about 280 m radius. Run-off goes on the outside, from the turn-in to well
+    // past the exit. What it is made of is set per venue: the fastest corners get the gravel traps first.
+    const thr = 1 / (200 * S);
+    const groups: { a: number; b: number; peak: number; side: number; w: number; kind: number }[] = [];
+    let s0 = 0; while (s0 < n && Math.abs(curv[s0]) > thr) s0++;
+    let st = -1;
+    for (let s2 = s0; s2 <= s0 + n; s2++) {
+      const on = s2 < s0 + n && Math.abs(curv[s2 % n]) > thr;
+      if (on && st < 0) st = s2;
+      if (!on && st >= 0) {
+        let peak = 0, sum = 0; for (let k = st; k < s2; k++) { peak = Math.max(peak, Math.abs(curv[k % n])); sum += curv[k % n]; }
+        groups.push({ a: st, b: s2, peak, side: sum > 0 ? -1 : 1, w: 30 * (style.runoffScale ?? 1), kind: style.runoff === 'grass' ? 2 : 0 });
+        st = -1;
+      }
+    }
+    const order = groups.slice().sort((x, y) => x.peak - y.peak); // gentlest (fastest) first
+    const nTrap = Math.round(style.traps * order.length);
+    order.forEach((g, r) => { if (r < nTrap) g.kind = 1; });
+    if (style.street) {
+      // street circuits: walls by the road, with an escape road only at the three tightest corners
+      order.forEach((g, r) => { g.w = r >= order.length - 3 ? 16 : 0; g.kind = 0; });
+    }
+    for (const g of groups) {
+      if (g.w <= 0) continue;
+      const gw = g.side > 0 ? gravelL : gravelR, tk = g.side > 0 ? trapL : trapR;
+      for (let k = g.a - 14; k <= g.b + 56; k++) {
+        const j = ((k % n) + n) % n;
+        gw[j] = Math.max(gw[j], g.w);
+        if (g.kind === 1 || tk[j] === 0) tk[j] = g.kind; // gravel wins where two corners' run-off meet
       }
     }
   }
@@ -259,27 +289,6 @@ export function buildTrackData(id = 'marrowdale'): Track {
   }
   // smooth gravel widths so traps have soft ends
   boxSmooth(gravelL, 8); boxSmooth(gravelR, 8);
-  // most run-off is painted tarmac; real gravel stays only at the three fastest corners (the widest bends that
-  // still need run-off), on the outside, from the turn-in to past the exit
-  const trapL = new Uint8Array(n), trapR = new Uint8Array(n);
-  if (real) {
-    const thr = 1 / (200 * S);
-    const groups: { a: number; b: number; peak: number; side: number }[] = [];
-    let start = -1;
-    for (let s2 = 0; s2 <= n; s2++) {
-      const i = s2 % n; const on = s2 < n && Math.abs(curv[i]) > thr && !inPit(i);
-      if (on && start < 0) start = s2;
-      if (!on && start >= 0) {
-        let peak = 0, sum = 0; for (let k = start; k < s2; k++) { peak = Math.max(peak, Math.abs(curv[k % n])); sum += curv[k % n]; }
-        groups.push({ a: start, b: s2, peak, side: sum > 0 ? -1 : 1 });
-        start = -1;
-      }
-    }
-    // fastest = gentlest peak bend; it must still be a real corner (at least 20 m long)
-    groups.filter(g => g.b - g.a >= 10).sort((x, y) => x.peak - y.peak).slice(0, 3).forEach(g => {
-      for (let k = g.a - 14; k <= g.b + 56; k++) { const j = ((k % n) + n) % n; (g.side > 0 ? trapL : trapR)[j] = 1; }
-    });
-  }
   // pit buildings go on the side of the straight with more room
   let roomL = 0, roomR = 0;
   for (let i = 0; i < n; i++) if (inPit(i)) { roomL += Math.min(freeL[i], 90); roomR += Math.min(freeR[i], 90); }
@@ -289,8 +298,9 @@ export function buildTrackData(id = 'marrowdale'): Track {
     const c = curv[i];
     // inside of a corner: limit by radius so the barrier line never folds over
     const inner = c !== 0 ? 1 / Math.abs(c) - 4 : 999;
-    let L = ROAD_HALF + KERB_W + 15 + gravelL[i];
-    let R = ROAD_HALF + KERB_W + 15 + gravelR[i];
+    const margin = style.margin ?? (style.street ? 1.6 : 15);
+    let L = ROAD_HALF + KERB_W + margin + gravelL[i];
+    let R = ROAD_HALF + KERB_W + margin + gravelR[i];
     if (c > 0) L = Math.min(L, inner); else if (c < 0) R = Math.min(R, inner);
     // on the pit straight: close on the stands' side, behind the pit lane on the pits' side
     if (inPit(i)) { L = ROAD_HALF + (pitSide > 0 ? 19.5 : 9); R = ROAD_HALF + (pitSide > 0 ? 9 : 19.5); }
@@ -325,7 +335,7 @@ export function buildTrackData(id = 'marrowdale'): Track {
 
   const track: Track = {
     id, name, n, px, pz, tx, tz, dist, length, curv, kerbL, kerbR, gravelL, gravelR, trapL, trapR, barrierL, barrierR, freeL, freeR,
-    pitFrom, pitTo, pitSide, crashD, cx, cz, radius, inPit, meshes: [], shadowCasters: [],
+    pitFrom, pitTo, pitSide, crashD, cx, cz, radius, inPit, style, meshes: [], shadowCasters: [],
     query(x, z, hint) {
       let best = hint, bd = Infinity;
       const scan = (a: number, b: number) => {
@@ -340,13 +350,15 @@ export function buildTrackData(id = 'marrowdale'): Track {
       // lateral offset: + = left of travel direction
       const lat = -(x - px[i]) * tz[i] + (z - pz[i]) * tx[i];
       const a = Math.abs(lat);
-      let surface: Surface = 'grass';
+      let surface: Surface = style.ground === 'sand' ? 'sand' : 'grass';
       if (a <= ROAD_HALF) surface = 'road';
       else if (a <= ROAD_HALF + KERB_W && (lat > 0 ? kerbL[i] : kerbR[i])) surface = 'kerb';
       else {
         const gw = lat > 0 ? gravelL[i] : gravelR[i], trap = lat > 0 ? trapL[i] : trapR[i];
-        if (gw > 2 && a <= ROAD_HALF + KERB_W + 0.6 + gw) surface = trap && a > ROAD_HALF + KERB_W + 0.6 ? 'gravel' : 'runoff';
+        const past = a > ROAD_HALF + KERB_W + 0.6;
+        if (gw > 2 && a <= ROAD_HALF + KERB_W + 0.6 + gw) surface = trap === 1 && past ? 'gravel' : trap === 2 && past ? surface : 'runoff';
         else if (a <= ROAD_HALF + APRON) surface = 'runoff';   // a strip of tarmac beside the white line all round
+        else if (style.street) surface = 'runoff';             // street circuits: tarmac right up to the walls
       }
       // tarmac run-off along the pit straight
       if (surface === 'grass' && inPit(i) && a < ROAD_HALF + 6) surface = 'road';
@@ -368,7 +380,9 @@ export function buildTrackData(id = 'marrowdale'): Track {
 export interface TrackTextures {
   asphaltA: Texture; asphaltN: Texture; asphaltORM: Texture;
   grassA: Texture; grassN: Texture; gravelA: Texture; gravelN: Texture;
-  concreteA: Texture; concreteN: Texture; crowd: Texture; trees: Texture[];
+  concreteA: Texture; concreteN: Texture; crowd: Texture; sandA: Texture;
+  /** Tree cards: two broadleaf, one pine, one palm. */
+  trees: Texture[];
 }
 
 function ribbon(name: string, scene: Scene, T: Track, offs: { lat: number | ((i: number) => number); y: number | ((i: number) => number) }[],
@@ -414,16 +428,31 @@ function kerbTexture(scene: Scene): DynamicTexture {
 
 /** Run-off paint: dark tarmac with red and white bands across it every few metres, as at modern circuits. The bands
  *  make the run-off clearly not the track, and the car on it only loses a little speed (see SURF_MU/SURF_DRAG). */
-function runoffTexture(scene: Scene): DynamicTexture {
+function runoffTexture(scene: Scene, paint: VenueStyle['paint']): DynamicTexture {
   const dt = new DynamicTexture('runoffTex', { width: 256, height: 256 }, scene, true);
   const g = dt.getContext() as CanvasRenderingContext2D;
-  g.fillStyle = '#3d3f42'; g.fillRect(0, 0, 256, 256);
-  // u = across (256 px = 24 m), v = along (256 px = 24 m): angled bands 2 m wide, red then white
-  g.save(); g.translate(128, 128); g.rotate(-0.5); g.translate(-256, -256);
-  for (let y = -64; y < 768; y += 64) { g.fillStyle = '#a3262a'; g.fillRect(0, y, 512, 21); g.fillStyle = '#d9d9d4'; g.fillRect(0, y + 21, 512, 11); }
-  g.restore();
+  // plain grey tarmac; a muted green strip (Silverstone, Spa); or grey with thin muted red and white bands
+  g.fillStyle = paint === 'green' ? '#46684a' : '#3d3f42'; g.fillRect(0, 0, 256, 256);
+  if (paint === 'stripes') {
+    // u = across (256 px = 24 m), v = along (256 px = 24 m): angled bands about 1 m wide, red then white
+    g.save(); g.translate(128, 128); g.rotate(-0.5); g.translate(-256, -256);
+    for (let y = -64; y < 768; y += 64) { g.fillStyle = '#7e3033'; g.fillRect(0, y, 512, 11); g.fillStyle = '#b4b4ae'; g.fillRect(0, y + 11, 512, 5); }
+    g.restore();
+  }
   for (let i = 0; i < 900; i++) { g.fillStyle = `rgba(20,20,22,${Math.random() * 0.16})`; g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2); }
   dt.update(true);
+  return dt;
+}
+
+/** Street circuit walls: concrete with a painted band along the top, in long sections (u = height, v = along). */
+function streetWallTexture(scene: Scene): DynamicTexture {
+  const dt = new DynamicTexture('streetWallTex', { width: 64, height: 256 }, scene, true);
+  const g = dt.getContext() as CanvasRenderingContext2D;
+  g.fillStyle = '#b9b9b3'; g.fillRect(0, 0, 64, 256);
+  g.fillStyle = '#1d3c78'; g.fillRect(40, 0, 18, 256);   // painted band near the top of the face
+  g.fillStyle = '#8d8d88'; g.fillRect(0, 0, 64, 3);       // joint between wall blocks
+  for (let i = 0; i < 300; i++) { g.fillStyle = `rgba(40,40,40,${Math.random() * 0.1})`; g.fillRect(Math.random() * 64, Math.random() * 256, 2, 2); }
+  dt.update(true); dt.wrapU = Texture.CLAMP_ADDRESSMODE;
   return dt;
 }
 
@@ -463,9 +492,11 @@ function venue(T: Track) {
     belt: [980 * S, 1360 * S], hills: [1500 * S, 1750 * S, 2050 * S],
   };
   const R = T.radius;
+  // a far city skyline needs more ground under it, with the hills further out
+  const far = T.style.skyline ? 700 : 0;
   return {
-    cx: T.cx, cz: T.cz, G: 2 * (R + 1100), clump: [T.cx - R - 350, T.cx + R + 350, T.cz - R - 350, T.cz + R + 350], near: R * 0.8,
-    belt: [R + 480, R + 860], hills: [R + 1100, R + 1350, R + 1650],
+    cx: T.cx, cz: T.cz, G: 2 * (R + 1100 + far), clump: [T.cx - R - 350, T.cx + R + 350, T.cz - R - 350, T.cz + R + 350], near: R * 0.8,
+    belt: [R + 480, R + 860], hills: [R + 1100 + far, R + 1350 + far, R + 1650 + far],
   };
 }
 
@@ -516,6 +547,17 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
     m.material = road; m.receiveShadows = true; meshes.push(m);
   }
 
+  // street circuits: tarmac from the road edge right up to the walls
+  if (T.style.street) for (const side of [1, -1]) {
+    const B = side > 0 ? T.barrierL : T.barrierR;
+    const offs = [{ lat: side * (ROAD_HALF + APRON - 0.05), y: -0.007 }, { lat: (i: number) => side * (B[i] + 0.3), y: -0.007 }];
+    const m = ribbon('streetVerge', scene, T, side > 0 ? offs : offs.reverse(), null, 6);
+    const uv = m.getVerticesData('uv')!; const p = m.getVerticesData('position')!;
+    for (let k = 0; k < uv.length / 2; k++) { uv[2 * k] = p[3 * k] / 6; uv[2 * k + 1] = p[3 * k + 2] / 6; }
+    m.setVerticesData('uv', uv);
+    m.material = road; m.receiveShadows = true; meshes.push(m);
+  }
+
   // --------------- painted lines ---------------
   const paint = new PBRMaterial('linePaint', scene);
   paint.albedoColor = new Color3(0.85, 0.85, 0.82); paint.metallic = 0; paint.roughness = 0.55; paint.metallicF0Factor = 0.6;
@@ -555,6 +597,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   // --------------- gravel traps ---------------
   const gravel = new PBRMaterial('gravel', scene);
   gravel.albedoTexture = tex.gravelA; gravel.bumpTexture = tex.gravelN; gravel.metallic = 0; gravel.roughness = 0.95; gravel.metallicF0Factor = 0.4;
+  if (T.style.sandTraps) gravel.albedoColor = new Color3(1.45, 1.22, 0.86); // pale sand traps (dunes, desert)
   for (const side of [1, -1]) {
     const gw = side > 0 ? T.gravelL : T.gravelR;
     const start = (i: number) => side * (ROAD_HALF + KERB_W + 0.6);
@@ -571,7 +614,7 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
 
   // --------------- painted tarmac run-off (everywhere else there is run-off) ---------------
   const ro = new PBRMaterial('runoffPaint', scene);
-  ro.albedoTexture = runoffTexture(scene); ro.metallic = 0; ro.roughness = 0.82; ro.metallicF0Factor = 0.5;
+  ro.albedoTexture = runoffTexture(scene, T.style.paint); ro.metallic = 0; ro.roughness = 0.82; ro.metallicF0Factor = 0.5;
   for (const side of [1, -1]) {
     const gw = side > 0 ? T.gravelL : T.gravelR; const tr = side > 0 ? T.trapL : T.trapR;
     const start = () => side * (ROAD_HALF + 0.02);
@@ -590,11 +633,22 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   const ground = MeshBuilder.CreateGround('ground', { width: G, height: G, subdivisions: 2 }, scene);
   ground.position.set(V.cx, -0.02, V.cz);
   const gm = new PBRMaterial('grass', scene);
-  gm.albedoTexture = tex.grassA; gm.bumpTexture = tex.grassN;
-  (gm.albedoTexture as Texture).uScale = (gm.albedoTexture as Texture).vScale = G / 7;
-  (gm.bumpTexture as Texture).uScale = (gm.bumpTexture as Texture).vScale = G / 7;
+  const ground0 = T.style.ground;
+  // the ground: mown grass, dry summer grass, desert sand, or city paving
+  if (ground0 === 'sand') { gm.albedoTexture = tex.sandA; (gm.albedoTexture as Texture).uScale = (gm.albedoTexture as Texture).vScale = G / 9; }
+  else if (ground0 === 'urban') {
+    gm.albedoTexture = tex.concreteA; gm.bumpTexture = tex.concreteN;
+    (gm.albedoTexture as Texture).uScale = (gm.albedoTexture as Texture).vScale = G / 10;
+    (gm.bumpTexture as Texture).uScale = (gm.bumpTexture as Texture).vScale = G / 10;
+    gm.albedoColor = new Color3(0.78, 0.77, 0.74);
+  } else {
+    gm.albedoTexture = tex.grassA; gm.bumpTexture = tex.grassN;
+    (gm.albedoTexture as Texture).uScale = (gm.albedoTexture as Texture).vScale = G / 7;
+    (gm.bumpTexture as Texture).uScale = (gm.bumpTexture as Texture).vScale = G / 7;
+    // tone the green down a little, as it looks on race footage; dry venues get a straw-coloured cast
+    gm.albedoColor = ground0 === 'dry' ? new Color3(1.18, 1.0, 0.62) : new Color3(0.95, 0.86, 0.84);
+  }
   gm.metallic = 0; gm.roughness = 0.92; gm.environmentIntensity = 0.8; gm.metallicF0Factor = 0.4;
-  gm.albedoColor = new Color3(0.95, 0.86, 0.84);   // tone the green down a little, as it looks on race footage
   // macro overlay: mowing stripes + large scale colour variation (as a lightmap on UV2)
   const MT = 1024;
   const macro = new DynamicTexture('grassMacro', { width: MT, height: MT }, scene, true);
@@ -607,9 +661,11 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
       const grd = g.createRadialGradient(x, y, 0, x, y, r); grd.addColorStop(0, `rgba(${v},${v + 8},${v - 10},0.25)`); grd.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = grd; g.fillRect(x - r, y - r, 2 * r, 2 * r);
     }
-    // mowing stripes inside the circuit area
+    // mowing stripes inside the circuit area (grass venues only)
     const toTex = (wx: number, wz: number): [number, number] => [((wx - (V.cx - G / 2)) / G) * MT, (1 - (wz - (V.cz - G / 2)) / G) * MT];
+    const mown = ground0 === 'grass' || ground0 === 'dry';
     g.save();
+    if (mown)
     for (let k = -80; k < 80; k++) {
       const [x0] = toTex(k * 12, 0);
       g.fillStyle = k % 2 ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.10)';
@@ -617,7 +673,8 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
     }
     g.restore();
     // darker worn grass right beside the circuit
-    g.strokeStyle = 'rgba(110,100,70,0.25)'; g.lineWidth = (24 / G) * MT; g.beginPath();
+    if (mown) g.strokeStyle = 'rgba(110,100,70,0.25)'; else g.strokeStyle = 'rgba(0,0,0,0)';
+    g.lineWidth = (24 / G) * MT; g.beginPath();
     for (let i = 0; i <= T.n; i += 4) { const [x, y] = toTex(T.px[i % T.n], T.pz[i % T.n]); if (i === 0) g.moveTo(x, y); else g.lineTo(x, y); }
     g.stroke();
     macro.update(true);
@@ -633,12 +690,22 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
   const wallMat = new PBRMaterial('wall', scene);
   wallMat.albedoTexture = tex.concreteA; wallMat.bumpTexture = tex.concreteN; wallMat.metallic = 0; wallMat.roughness = 0.85; wallMat.metallicF0Factor = 0.5;
   const postMat = new PBRMaterial('post', scene); postMat.albedoColor = new Color3(0.3, 0.3, 0.32); postMat.metallic = 0.8; postMat.roughness = 0.5;
+  const streetWall = new PBRMaterial('streetWall', scene);
+  streetWall.albedoTexture = streetWallTexture(scene); streetWall.metallic = 0; streetWall.roughness = 0.8; streetWall.backFaceCulling = false;
   for (const side of [1, -1]) {
     const B = side > 0 ? T.barrierL : T.barrierR;
     // W-profile double rail (front face only, plus top lip), 0.35..0.95 m
     const prof: [number, number][] = [[0, 0.30], [0.05, 0.42], [0.0, 0.53], [0.05, 0.64], [0.0, 0.70], [0.05, 0.82], [0.0, 0.93], [0.05, 1.0], [0.18, 1.0]];
     const offs = prof.map(([o, y]) => ({ lat: (i: number) => side * (B[i] + o), y }));
     if (side < 0) offs.reverse();
+    if (T.style.street) {
+      // street circuits: a concrete wall, its face painted in sections, instead of a steel rail
+      const wo = [{ lat: (i: number) => side * B[i], y: 0 }, { lat: (i: number) => side * B[i], y: 1.1 }, { lat: (i: number) => side * (B[i] + 0.5), y: 1.1 }];
+      if (side < 0) wo.reverse();
+      const w = ribbon('streetWall', scene, T, wo, side > 0 ? [0, 0.7, 1] : [1, 0.7, 0], 3);
+      w.material = streetWall; w.receiveShadows = true; meshes.push(w); casters.push(w);
+      continue;
+    }
     const rail = ribbon('armco', scene, T, offs, prof.map((_, k) => k / prof.length), 4);
     rail.material = armco; rail.receiveShadows = true; meshes.push(rail); casters.push(rail);
     // concrete base wall behind the rail
@@ -732,11 +799,23 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
     meshes.push(bb);
   }
 
-  // --------------- trees (crossed alpha cards) ---------------
-  const treeCount = q === 'low' ? 900 : q === 'medium' ? 1500 : 2200;
-  const treeMats: Matrix[][] = [[], [], []];
+  // --------------- water and buildings, from the venue ---------------
+  const st = T.style;
+  const dist = trackDistance(T); const beyond = beyondBarrier(T, dist);
+  const water = buildWater(scene, T, dist);
+  for (const m of water.meshes) { m.receiveShadows = false; meshes.push(m); }
+  const city = buildBuildings(scene, T, q, water, beyond);
+  for (const m of city.meshes) meshes.push(m);
+
+  // --------------- trees (crossed alpha cards): the venue's mix of broadleaf, pine and palm ---------------
+  const tw = st.trees; const wsum = tw.broad + tw.pine + tw.palm || 1;
+  const pickKind = (r: number) => { const a = r * wsum; return a < tw.broad * 0.5 ? 0 : a < tw.broad ? 2 : a < tw.broad + tw.pine ? 1 : 3; };
+  const treeSize = (kind: number, s: number) => kind === 3 ? [7 * s, 15 * s] : kind === 1 ? [8 * s, 16 * s] : [6.5 * s, 13 * s];
+  const treeCount = Math.round((q === 'low' ? 900 : q === 'medium' ? 1500 : 2200) * Math.min(2, tw.density));
+  const treeMats: Matrix[][] = [[], [], [], []];
   let placed = 0, tries = 0, cx = 0, cz = 0;
   const rnd = mulberry(42);
+  const minClear = st.street ? 5 : 10;
   while (placed < treeCount && tries < treeCount * 20) {
     tries++;
     // clumps: every 6th try picks a new clump centre, others scatter around the last centre
@@ -745,26 +824,27 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
     const qy = T.query(x, z, nearestIdx(T, x, z));
     const i = qy.i; const B = qy.lat > 0 ? T.barrierL[i] : T.barrierR[i];
     const clearance = Math.abs(qy.lat) - B;
-    if (clearance < 10) continue;
+    if (clearance < minClear) continue;
     if (T.inPit(i) && Math.abs(qy.lat) < 90) continue; // keep grandstand/pit zone clear
+    if (water.inWater(x, z) || city.occupied(x, z, 3)) continue;
     // denser woods further out, sparse groups near the circuit
     const far = Math.hypot(x - V.cx, z - V.cz);
     if (far < V.near && rnd() < 0.35) continue;
-    const kind = Math.floor(rnd() * 3); const s = 0.8 + rnd() * 0.7;
-    const h = (kind === 1 ? 16 : 13) * s;
-    treeMats[kind].push(Matrix.Compose(new Vector3(h * 0.5, h, h * 0.5), Quaternion.FromEulerAngles(0, rnd() * Math.PI, 0), new Vector3(x, 0, z)));
+    const kind = pickKind(rnd()); const [w, h] = treeSize(kind, 0.8 + rnd() * 0.7);
+    treeMats[kind].push(Matrix.Compose(new Vector3(w, h, w), Quaternion.FromEulerAngles(0, rnd() * Math.PI, 0), new Vector3(x, 0, z)));
     placed++;
   }
-  // dense forest belt around the whole venue so the horizon is never bare
-  const belt = q === 'low' ? 1100 : q === 'medium' ? 1700 : 2400;
+  // a belt of trees round the whole venue so the horizon is never bare (thinner where the venue has few trees)
+  const belt = Math.round((q === 'low' ? 1100 : q === 'medium' ? 1700 : 2400) * Math.min(1, tw.density));
   for (let b = 0; b < belt; b++) {
     const a = rnd() * Math.PI * 2, r = V.belt[0] + rnd() * (V.belt[1] - V.belt[0]);
     const x = V.cx + Math.cos(a) * r * 1.1, z = V.cz + Math.sin(a) * r;
-    const kind = rnd() < 0.45 ? 1 : Math.floor(rnd() * 3); const s2 = 1.1 + rnd() * 0.8;
-    const h = (kind === 1 ? 17 : 14) * s2;
-    treeMats[kind].push(Matrix.Compose(new Vector3(h * 0.55, h, h * 0.55), Quaternion.FromEulerAngles(0, rnd() * Math.PI, 0), new Vector3(x, 0, z)));
+    if (water.inWater(x, z) || city.occupied(x, z, 3)) continue;
+    const kind = tw.pine > 0 && rnd() < 0.45 * tw.pine / wsum * 2 ? 1 : pickKind(rnd()); const [w, h] = treeSize(kind, 1.1 + rnd() * 0.8);
+    treeMats[kind].push(Matrix.Compose(new Vector3(w * 1.1, h, w * 1.1), Quaternion.FromEulerAngles(0, rnd() * Math.PI, 0), new Vector3(x, 0, z)));
   }
-  for (let k = 0; k < 3; k++) {
+  for (let k = 0; k < 4; k++) {
+    if (!treeMats[k].length) continue;
     const tm = new PBRMaterial('tree' + k, scene);
     tm.albedoTexture = tex.trees[k]; tm.albedoTexture.hasAlpha = true; tm.useAlphaFromAlbedoTexture = true;
     tm.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHATEST; tm.alphaCutOff = 0.5;
@@ -774,9 +854,18 @@ export function buildTrackVisuals(scene: Scene, T: Track, tex: TrackTextures, q:
     card.thinInstanceAdd(treeMats[k]); card.receiveShadows = false;
     meshes.push(card);
   }
-  // --------------- distant hills ring ---------------
-  const hills = hillRing(scene, V.cx, V.cz, V.hills);
-  meshes.push(hills);
+  // --------------- hills or mountains round the venue (none over the sea or in front of a city skyline) ---------------
+  if (st.hills > 0.05) {
+    const cuts: [number, number][] = [];
+    if (water.seaDir) cuts.push(water.seaDir);
+    if (st.skyline) { const sb = st.skyline.bearing * Math.PI / 180; cuts.push([Math.sin(sb), Math.cos(sb)]); }
+    const col = st.ground === 'sand' ? new Color3(0.5, 0.41, 0.29) : st.ground === 'dry' ? new Color3(0.26, 0.25, 0.15)
+      : st.hills >= 2.5 ? new Color3(0.17, 0.2, 0.15) : new Color3(0.16, 0.22, 0.12);
+    const hills = hillRing(scene, V.cx, V.cz, V.hills, st.hills, col, (dx, dz) => {
+      let f = 1; for (const [cx2, cz2] of cuts) f = Math.min(f, Math.max(0, Math.min(1, (0.55 - (dx * cx2 + dz * cz2)) / 0.35))); return f;
+    });
+    meshes.push(hills);
+  }
 
   // static ground collider
   const groundCol = MeshBuilder.CreateBox('groundCol', { width: 8000, height: 2, depth: 8000 }, scene);
@@ -813,20 +902,22 @@ function treeCard(scene: Scene): Mesh {
   return m;
 }
 
-function hillRing(scene: Scene, cx: number, cz: number, rads: number[]): Mesh {
+function hillRing(scene: Scene, cx: number, cz: number, rads: number[], scale: number, col: Color3, keep: (dx: number, dz: number) => number): Mesh {
   const pos: number[] = [], idx: number[] = [], uv: number[] = [];
   const segs = 128, rows = 3;
   const r = mulberry(7);
   const h: number[] = []; for (let i = 0; i < segs; i++) h.push(25 + r() * 70);
   for (let k = 0; k < 4; k++) for (let i = 0; i < segs; i++) h[i] = (h[(i - 1 + segs) % segs] + h[i] * 2 + h[(i + 1) % segs]) / 4;
   for (let i = 0; i <= segs; i++) {
-    const a = (i / segs) * Math.PI * 2; const hh = h[i % segs];
-    const ys = [-1, hh * 0.55, hh];
-    for (let k = 0; k < rows; k++) { pos.push(cx + Math.cos(a) * rads[k], ys[k], cz + Math.sin(a) * rads[k]); uv.push(i / 8, k); }
+    const a = (i / segs) * Math.PI * 2; const dx = Math.cos(a), dz = Math.sin(a);
+    const hh = h[i % segs] * scale * keep(dx, dz);
+    // where the hills are cut away (over the sea) the ring drops below the ground and the water
+    const ys = hh < 1 ? [-3, -3, -3] : [-1, hh * 0.55, hh];
+    for (let k = 0; k < rows; k++) { pos.push(cx + dx * rads[k], ys[k], cz + dz * rads[k]); uv.push(i / 8, k); }
   }
   for (let i = 0; i < segs; i++) for (let k = 0; k < rows - 1; k++) { const a = i * rows + k, b = a + 1, c = a + rows, d = c + 1; idx.push(a, b, c, b, d, c); }
   const m = build('hills', scene, pos, idx, uv);
-  const mat = new PBRMaterial('hillMat', scene); mat.albedoColor = new Color3(0.16, 0.22, 0.12); mat.metallic = 0; mat.roughness = 1; mat.backFaceCulling = false;
+  const mat = new PBRMaterial('hillMat', scene); mat.albedoColor = col; mat.metallic = 0; mat.roughness = 1; mat.backFaceCulling = false;
   m.material = mat;
   return m;
 }

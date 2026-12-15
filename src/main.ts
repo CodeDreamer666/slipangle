@@ -70,7 +70,8 @@ async function boot() {
     asphaltA: tl('./tex/asphalt_albedo.jpg'), asphaltN: tl('./tex/asphalt_normal.jpg'), asphaltORM: tl('./tex/asphalt_orm.jpg'),
     grassA: tl('./tex/grass_albedo.jpg'), grassN: tl('./tex/grass_normal.jpg'), gravelA: tl('./tex/gravel_albedo.jpg'), gravelN: tl('./tex/gravel_normal.jpg'),
     concreteA: tl('./tex/concrete_albedo.jpg'), concreteN: tl('./tex/concrete_normal.jpg'), crowd: tl('./tex/crowd.jpg'),
-    trees: [tl('./tex/tree0.png'), tl('./tex/tree1.png'), tl('./tex/tree2.png')],
+    sandA: tl('./tex/sand_albedo.jpg'),
+    trees: [tl('./tex/tree0.png'), tl('./tex/tree1.png'), tl('./tex/tree2.png'), tl('./tex/tree3.png')],
   };
   for (const t of Object.values(tex)) if (t instanceof Texture) t.anisotropicFilteringLevel = quality === 'low' ? 4 : 8;
   const carbonAlb = tl('./tex/carbon_albedo.jpg'), carbonNrm = tl('./tex/carbon_normal.jpg');

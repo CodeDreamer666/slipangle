@@ -14,7 +14,7 @@ for (const c of CIRCUITS) {
   const scene = new Scene(new NullEngine());
   scene.enablePhysics(new Vector3(0, -9.81, 0), new HavokPlugin(false, hk));
   const t = () => new Texture(null, scene);
-  const tex = { asphaltA: t(), asphaltN: t(), asphaltORM: t(), grassA: t(), grassN: t(), gravelA: t(), gravelN: t(), concreteA: t(), concreteN: t(), crowd: t(), trees: [t(), t(), t()] };
+  const tex = { asphaltA: t(), asphaltN: t(), asphaltORM: t(), grassA: t(), grassN: t(), gravelA: t(), gravelN: t(), concreteA: t(), concreteN: t(), crowd: t(), sandA: t(), trees: [t(), t(), t(), t()] };
   const T = buildTrackData(c.id);
   const t0 = performance.now();
   buildTrackVisuals(scene, T, tex as any, 'medium');
