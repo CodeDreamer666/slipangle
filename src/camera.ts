@@ -117,12 +117,14 @@ export class ChaseCam {
       const hy = this.headY.step(-Math.max(0, -clampG(g.gLong, 5)) * 0.003 * k - Math.abs(clampG(g.gLat, 5)) * 0.002 * k, dt);
       roll = this.headRoll.step(-clampG(g.gLat, 5) * 0.005 * k, dt); // tips toward the outside of the corner
       const lookYaw = this.headYaw.step(clampG(g.yawRate * 0.09, 0.16) * k, dt);
-      const eye = Vector3.TransformCoordinates(new Vector3(hx, 0.885 + hy, -0.04 + hz), m);
+      // eyes at helmet-top height and a little forward, so the halo's top bar and centre post sit at the bottom
+      // edge of the screen instead of splitting the view, and the nose and front tyres show below the road ahead
+      const eye = Vector3.TransformCoordinates(new Vector3(hx, 1.12 + hy, 0.08 + hz), m);
       const pitch = Math.max(-0.12, Math.min(0.12, Math.asin(Math.max(-1, Math.min(1, fwd.y))) / 3));
       const c = Math.cos(lookYaw), s = Math.sin(lookYaw);
       const lookDir = new Vector3(fh.x * c + fh.z * s, 0, -fh.x * s + fh.z * c);
       wantPos = eye;
-      wantLook = eye.add(lookDir.scale(10 * Math.cos(pitch))).add(new Vector3(0, 10 * Math.sin(pitch) - 0.35, 0));
+      wantLook = eye.add(lookDir.scale(10 * Math.cos(pitch))).add(new Vector3(0, 10 * Math.sin(pitch) - 0.52, 0));
       fov = 1.05;
     } else {
       const up = Vector3.Up().rotateByQuaternionToRef(q, new Vector3());

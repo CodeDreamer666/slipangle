@@ -307,7 +307,9 @@ class Game {
       const yawRate = Vector3.Dot(v.body.getAngularVelocity(), up);
       this.cam.update(target, v.speed, dt, false, { gLat: v.gLat, gLong: v.gLong, yawRate });
     }
-    this.cockpit.update(v, this.camMode !== 'tv' && mode !== 'replay' && this.cam.inCockpit, dt);
+    // the cockpit view now sits higher, over the halo, so the 3D steering wheel stays out of sight; speed and gear
+    // are in the corner of the screen instead
+    this.cockpit.update(v, false, dt);
     // heat haze behind the car (High)
     if (this.fx.haze) {
       const ex = Vector3.TransformCoordinates(new Vector3(0, 1.05, -2.55), target.getWorldMatrix());
@@ -471,7 +473,7 @@ class Game {
     this.fx.clearSkids();
     this.cam.orbit = true; this.cam.orbitAngle = Math.atan2(s.tx, s.tz) + 0.55;
     this.cam.snap(this.car.root);
-    $('bestLine').textContent = isFinite(this.best) ? `Best lap ${fmt(this.best)}` : '';
+    $('bestLine').innerHTML = isFinite(this.best) ? `<span class="lbl">Best lap</span> <span class="num">${fmt(this.best)}</span>` : '';
     this.setWeather('dry');
     const g = this.gp;
     $('gpSub').textContent = g && g.round < g.calendar.length ? `Round ${g.round + 1} of ${g.calendar.length}: ${circuitName(g.calendar[g.round].circuit)}` : '20 real circuits, 2 laps each';
@@ -933,7 +935,7 @@ class Game {
     $('lapLbl').textContent = me.out ? 'DNF' : me.finished ? 'Finished' : `Lap ${lap} of ${r.laps}`;
     $('lapTime').textContent = fmt(me.finished ? me.finishT : r.time);
     $('bestLbl').textContent = 'Best'; $('bestTime').textContent = fmt(me.bestLap);
-    $('posVal').textContent = `P${me.pos}`;
+    $('posVal').textContent = `P${me.pos}`; $('posOf').textContent = `of ${r.cars.length} cars`;
     const ahead = r.cars.find(c => c.pos === me.pos - 1);
     const tm = this.cockpit.timing;
     const racing = r.phase !== 'grid' && r.phase !== 'lights' && !me.finished && !me.out;

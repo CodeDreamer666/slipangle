@@ -28,7 +28,7 @@ const Z0 = -3.0, Z1 = 3.2; // livery v range
 
 /** Paint scheme for one car. All teams and sponsors are made up. */
 export interface Livery { primary: string; secondary: string; accent: string; name: string; sponsor: string; number: string; helmet: string; size: number; }
-export const KESTREL_LIVERY: Livery = { primary: '#0b1630', secondary: '#19d3e8', accent: '#ff6a1a', name: 'KESTREL', sponsor: 'VANTA LABS', number: '27', helmet: '#f2bf14', size: 1024 };
+export const KESTREL_LIVERY: Livery = { primary: '#e5202b', secondary: '#f4f6f8', accent: '#15171b', name: 'KESTREL', sponsor: 'VANTA LABS', number: '27', helmet: '#f2bf14', size: 1024 };
 
 const lum = (hex: string) => { const n = parseInt(hex.slice(1), 16); return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; };
 const shade = (hex: string, f: number) => { const n = parseInt(hex.slice(1), 16); const c = (v: number) => Math.max(0, Math.min(255, Math.round(v * f))); return `rgb(${c(n >> 16)},${c((n >> 8) & 255)},${c(n & 255)})`; };
@@ -40,94 +40,56 @@ function liveryTexture(scene: Scene, pod: boolean, lv: Livery): DynamicTexture {
   const g = dt.getContext() as CanvasRenderingContext2D;
   // canvas x = u (around: 0 bottom, .25 right side, .5 top, .75 left side); canvas y = 1 - v (v = forward)
   const yz = (z: number) => S * (1 - (z - Z0) / (Z1 - Z0));
-  const navy = lv.primary, cyan = lv.secondary, orange = lv.accent;
-  const white = lum(lv.primary) > 0.6 ? '#15171b' : '#f4f6f8';   // lettering that reads on the base colour
-  g.fillStyle = navy; g.fillRect(0, 0, S, S);
-  // subtle darker underside
-  g.fillStyle = shade(lv.primary, 0.6); g.fillRect(0, 0, S * 0.12, S); g.fillRect(S * 0.88, 0, S * 0.12, S);
-  // cyan sweep: starts on nose top, widens and flows down the sides toward the rear
-  for (const side of [1, -1]) {
-    g.beginPath();
-    const steps = 60;
-    for (let i = 0; i <= steps; i++) {
-      const z = Z1 - (i / steps) * (Z1 - Z0);
-      const t = i / steps;
-      const centre = 0.5 + side * (0.02 + 0.20 * Math.pow(t, 1.3));
-      const half = 0.012 + 0.05 * Math.sin(Math.min(1, t * 1.4) * Math.PI * 0.9);
-      const x = S * (centre + side * half);
-      if (i === 0) g.moveTo(x, yz(z)); else g.lineTo(x, yz(z));
-    }
-    for (let i = steps; i >= 0; i--) {
-      const z = Z1 - (i / steps) * (Z1 - Z0);
-      const t = i / steps;
-      const centre = 0.5 + side * (0.02 + 0.20 * Math.pow(t, 1.3));
-      const half = 0.012 + 0.05 * Math.sin(Math.min(1, t * 1.4) * Math.PI * 0.9);
-      g.lineTo(S * (centre - side * half * 0.6), yz(z));
-    }
-    g.closePath(); g.fillStyle = cyan; g.fill();
-    // thin orange accent line
-    g.beginPath();
-    for (let i = 0; i <= steps; i++) {
-      const z = Z1 - (i / steps) * (Z1 - Z0);
-      const t = i / steps;
-      const centre = 0.5 + side * (0.02 + 0.20 * Math.pow(t, 1.3));
-      const half = 0.012 + 0.05 * Math.sin(Math.min(1, t * 1.4) * Math.PI * 0.9);
-      const x = S * (centre + side * (half + 0.008));
-      if (i === 0) g.moveTo(x, yz(z)); else g.lineTo(x, yz(z));
-    }
-    g.lineWidth = 5 * k; g.strokeStyle = orange; g.stroke();
-  }
-  // centre white pinstripe on top
-  g.fillStyle = white; g.fillRect(S * 0.497, yz(3.1), S * 0.006, yz(-2.4) - yz(3.1));
-  // Text helper: draw rotated so letters read front-to-back along the car side
+  const onBase = lum(lv.primary) > 0.6 ? '#15171b' : '#f4f6f8';      // lettering that reads on the base colour
+  const onStripe = lum(lv.secondary) > 0.6 ? '#15171b' : '#f4f6f8';
+  g.fillStyle = lv.primary; g.fillRect(0, 0, S, S);
+  // darker underside
+  g.fillStyle = shade(lv.primary, 0.55); g.fillRect(0, 0, S * 0.13, S); g.fillRect(S * 0.87, 0, S * 0.13, S);
+  // centre stripe in the second colour: wide on the nose, narrowing to a pinstripe over the engine cover
+  const half = (z: number) => z > 1.0 ? 0.008 + 0.034 * Math.min(1, (z - 1.0) / 1.6) : 0.006;
+  g.beginPath();
+  for (let i = 0; i <= 40; i++) { const z = Z1 - (i / 40) * (Z1 - Z0); const x = S * (0.5 + half(z)); if (i === 0) g.moveTo(x, yz(z)); else g.lineTo(x, yz(z)); }
+  for (let i = 40; i >= 0; i--) { const z = Z1 - (i / 40) * (Z1 - Z0); g.lineTo(S * (0.5 - half(z)), yz(z)); }
+  g.closePath(); g.fillStyle = lv.secondary; g.fill();
+  // a thin line of the second colour low along each side
+  for (const u of [0.29, 0.71]) { g.fillStyle = lv.secondary; g.fillRect(S * u - 3 * k, yz(2.9), 6 * k, yz(-2.2) - yz(2.9)); }
   const sideText = (txt: string, u: number, z: number, size: number, rightSide: boolean, color: string, font = 'italic 900') => {
     g.save();
     g.translate(S * u, yz(z));
     g.rotate(rightSide ? Math.PI / 2 : -Math.PI / 2);
-    if (!rightSide) g.scale(-1, 1); else g.scale(-1, 1);
+    g.scale(-1, 1);
     g.font = `${font} ${Math.round(size * k)}px Arial, Helvetica, sans-serif`;
     g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillStyle = color; g.fillText(txt, 0, 0);
     g.restore();
   };
   for (const right of [true, false]) {
-    const u = right ? 0.255 : 0.745;
-    if (pod) {
-      sideText(lv.name, u, -0.45, 58, right, white);
-    } else {
-      sideText(lv.number, u - (right ? 0.03 : -0.03), -1.25, 64, right, white);
-      if (lv.sponsor) sideText(lv.sponsor, u + (right ? 0.03 : -0.03), 0.75, 26, right, cyan, 'bold');
+    const u = right ? 0.245 : 0.755;
+    if (pod) sideText(lv.name, u, -0.30, 54, right, onBase);
+    else {
+      if (lv.number) sideText(lv.number, u, -1.30, 60, right, onBase);
+      if (lv.sponsor) sideText(lv.sponsor, u, 0.80, 24, right, onBase, 'bold');
     }
   }
-  // number on the nose top
-  g.save(); g.translate(S * 0.5, yz(2.35)); g.rotate(Math.PI); g.scale(-1, 1);
-  g.font = `italic 900 ${Math.round(56 * k)}px Arial, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillStyle = white; g.fillText(lv.number, 0, 0); g.restore();
+  if (lv.number) {
+    g.save(); g.translate(S * 0.5, yz(2.15)); g.rotate(Math.PI); g.scale(-1, 1);
+    g.font = `italic 900 ${Math.round(44 * k)}px Arial, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = onStripe; g.fillText(lv.number, 0, 0); g.restore();
+  }
   dt.update(true);
-  dt.anisotropicFilteringLevel = 8;
+  dt.anisotropicFilteringLevel = 4;
   return dt;
 }
 
 function tyreTexture(scene: Scene): DynamicTexture {
-  const W = 1024, H = 256;
+  const W = 512, H = 128;
   const dt = new DynamicTexture('tyreTex', { width: W, height: H }, scene, true);
   const g = dt.getContext() as CanvasRenderingContext2D;
   g.fillStyle = '#141414'; g.fillRect(0, 0, W, H);
-  // tread band (middle): slightly lighter, scuffed
   g.fillStyle = '#1c1c1c'; g.fillRect(0, H * 0.32, W, H * 0.36);
-  for (let i = 0; i < 1500; i++) {
-    g.fillStyle = `rgba(${40 + Math.random() * 30},${40 + Math.random() * 30},${40 + Math.random() * 30},0.35)`;
-    g.fillRect(Math.random() * W, H * 0.32 + Math.random() * H * 0.36, 2 + Math.random() * 8, 1);
-  }
-  // sidewalls: compound colour band + lettering
-  for (const [y0, flip] of [[0, false], [H * 0.72, true]] as [number, boolean][]) {
-    const band = flip ? y0 + H * 0.12 : y0 + H * 0.12;
-    g.fillStyle = '#e8c21a'; g.fillRect(0, band, W, H * 0.025);
-    g.font = 'bold 30px Arial, sans-serif'; g.fillStyle = '#d9d9d9'; g.textBaseline = 'middle';
-    for (let k = 0; k < 2; k++) {
-      g.save(); g.translate(W * (0.1 + k * 0.5), y0 + H * 0.07); if (flip) { g.scale(1, -1); }
-      g.fillText('SLIPANGLE  RACING SLICK', 0, 0); g.restore();
-    }
+  // sidewalls: a bold compound band near the rim, like the soft tyre's yellow
+  for (const y0 of [0, H * 0.72]) {
+    g.fillStyle = '#f2c414'; g.fillRect(0, y0 + H * 0.09, W, H * 0.07);
   }
   dt.update(true);
   return dt;
@@ -137,19 +99,16 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   // ---------- materials ----------
   const paint = new PBRMaterial('paint', scene);
   paint.albedoTexture = liveryTexture(scene, false, lv);
-  paint.metallic = 0.15; paint.roughness = 0.38;
-  paint.clearCoat.isEnabled = true; paint.clearCoat.intensity = 0.85; paint.clearCoat.roughness = 0.07;
+  paint.metallic = 0.12; paint.roughness = 0.3;
   paint.environmentIntensity = 1.0;
 
   const podPaint = paint.clone('podPaint'); podPaint.albedoTexture = liveryTexture(scene, true, lv);
   const plain = new PBRMaterial('plainPaint', scene);
-  plain.albedoColor = lv === KESTREL_LIVERY ? new Color3(0.035, 0.07, 0.16) : lin(lv.primary).scale(0.9); plain.metallic = 0.15; plain.roughness = 0.38;
-  plain.clearCoat.isEnabled = true; plain.clearCoat.roughness = 0.05;
+  plain.albedoColor = lin(lv.primary).scale(0.9); plain.metallic = 0.12; plain.roughness = 0.3;
   const carbon = new PBRMaterial('carbon', scene);
   carbon.albedoTexture = tex.carbonAlb; carbon.bumpTexture = tex.carbonNrm;
   for (const t of [tex.carbonAlb, tex.carbonNrm]) { t.uScale = 6; t.vScale = 6; }
-  carbon.metallic = 0.1; carbon.roughness = 0.32;
-  carbon.clearCoat.isEnabled = true; carbon.clearCoat.intensity = 0.55; carbon.clearCoat.roughness = 0.16; tex.carbonNrm.level = 0.6;
+  carbon.metallic = 0.1; carbon.roughness = 0.3; tex.carbonNrm.level = 0.6;
 
   const carbonMatte = new PBRMaterial('carbonMatte', scene);
   carbonMatte.albedoTexture = tex.carbonAlb; carbonMatte.bumpTexture = tex.carbonNrm;
@@ -168,21 +127,23 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   visor.albedoColor = new Color3(0.02, 0.02, 0.03); visor.metallic = 0.6; visor.roughness = 0.05;
 
   const helmet = new PBRMaterial('helmet', scene);
-  helmet.albedoColor = lv === KESTREL_LIVERY ? new Color3(0.95, 0.75, 0.08) : lin(lv.helmet); helmet.metallic = 0.1; helmet.roughness = 0.3;
-  helmet.clearCoat.isEnabled = true;
+  helmet.albedoColor = lin(lv.helmet); helmet.metallic = 0.1; helmet.roughness = 0.3;
 
   const chrome = new PBRMaterial('metal', scene);
   chrome.albedoColor = new Color3(0.7, 0.7, 0.72); chrome.metallic = 1; chrome.roughness = 0.25;
 
-  const mats = { paint, podPaint, plain, carbon, carbonMatte, rubber, rim, black, visor, helmet, chrome };
+  const lamp = new PBRMaterial('lamp', scene);
+  lamp.albedoColor = new Color3(0.3, 0.02, 0.02); lamp.emissiveColor = new Color3(1, 0.08, 0.06); lamp.roughness = 0.4;
+  const mats = { paint, podPaint, plain, carbon, carbonMatte, rubber, rim, black, visor, helmet, chrome, lamp };
   const zr = { zMin: Z0, zMax: Z1 };
 
   // ---------- body ----------
   const sec = (z: number, w: number, h: number, y: number, n = 2.8, bot = 0.5, x = 0): Section => ({ z, w, h, y, n, bot, x });
+  // long, thin nose that drops to the front wing
   const nose = loft('nose', scene, [
-    sec(3.02, 0.06, 0.045, 0.235, 2.2, 0.3), sec(2.85, 0.10, 0.065, 0.25, 2.4), sec(2.55, 0.145, 0.09, 0.29, 2.6),
-    sec(2.15, 0.18, 0.12, 0.35, 2.8), sec(1.75, 0.215, 0.155, 0.43), sec(1.32, 0.25, 0.19, 0.50, 3.0),
-  ], { around: 44, steps: 6, capStart: true, ...zr });
+    sec(3.22, 0.04, 0.03, 0.215, 2.2, 0.3), sec(3.05, 0.065, 0.045, 0.225, 2.3, 0.3), sec(2.75, 0.095, 0.065, 0.255, 2.5),
+    sec(2.35, 0.13, 0.09, 0.31, 2.7), sec(1.85, 0.18, 0.13, 0.40, 2.9), sec(1.32, 0.25, 0.19, 0.50, 3.0),
+  ], { around: 28, steps: 5, capStart: true, ...zr });
   nose.material = paint;
 
   const mono = loft('mono', scene, [
@@ -190,33 +151,33 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
     sec(0.10, 0.40, 0.19, 0.50, 3.6), sec(-0.35, 0.42, 0.25, 0.55, 3.4), sec(-0.72, 0.39, 0.29, 0.59, 3.0),
     sec(-1.10, 0.30, 0.29, 0.58, 2.8), sec(-1.60, 0.20, 0.23, 0.51, 2.6), sec(-2.05, 0.12, 0.15, 0.43, 2.4),
     sec(-2.38, 0.06, 0.08, 0.37, 2.2),
-  ], { around: 48, steps: 6, capEnd: true, ...zr });
+  ], { around: 32, steps: 5, capEnd: true, ...zr });
   mono.material = paint;
 
   // cockpit opening (dark inner tub) and padded headrest
   const tub = loft('tub', scene, [
     sec(0.52, 0.27, 0.06, 0.70, 3.5, 0), sec(0.15, 0.31, 0.06, 0.69, 3.5, 0), sec(-0.22, 0.30, 0.06, 0.73, 3.5, 0),
-  ], { around: 32, steps: 4, capStart: true, capEnd: true, ...zr });
+  ], { around: 20, steps: 3, capStart: true, capEnd: true, ...zr });
   tub.material = black;
 
   const helm = loft('helmet', scene, [
     sec(0.03, 0.02, 0.02, 0.83, 2), sec(-0.02, 0.10, 0.11, 0.84, 2), sec(-0.12, 0.125, 0.135, 0.84, 2),
     sec(-0.23, 0.115, 0.125, 0.83, 2), sec(-0.29, 0.02, 0.02, 0.82, 2),
-  ], { around: 28, steps: 4, ...zr });
+  ], { around: 16, steps: 3, ...zr });
   helm.material = helmet;
   const vis = loft('visor', scene, [
     sec(0.0, 0.105, 0.04, 0.86, 2), sec(-0.06, 0.128, 0.045, 0.865, 2), sec(-0.10, 0.13, 0.04, 0.865, 2),
-  ], { around: 28, steps: 3, arcFrom: 0.15, arcTo: 0.85, ...zr });
+  ], { around: 14, steps: 2, arcFrom: 0.15, arcTo: 0.85, ...zr });
   vis.material = visor;
 
   // airbox + roll hoop + engine cover spine
   const airbox = loft('airbox', scene, [
     sec(-0.36, 0.10, 0.13, 0.92, 2.6, 0.2), sec(-0.50, 0.13, 0.15, 0.93, 2.6), sec(-0.80, 0.12, 0.14, 0.86, 2.6),
     sec(-1.20, 0.08, 0.12, 0.76, 2.4), sec(-1.70, 0.05, 0.08, 0.64, 2.2), sec(-2.10, 0.03, 0.04, 0.52, 2),
-  ], { around: 32, steps: 6, capStart: true, ...zr });
+  ], { around: 20, steps: 5, capStart: true, ...zr });
   airbox.material = paint;
   const intake = loft('intake', scene, [sec(-0.355, 0.07, 0.09, 0.93, 2.4, 0), sec(-0.37, 0.07, 0.09, 0.93, 2.4, 0)],
-    { around: 24, steps: 1, capStart: true, ...zr });
+    { around: 16, steps: 1, capStart: true, ...zr });
   intake.material = black;
   // shark fin
   const finOutline: [number, number][] = [];
@@ -237,17 +198,18 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   const pods: Mesh[] = [];
   for (const sx of [1, -1]) {
     const p = loft(sx > 0 ? 'podR' : 'podL', scene, [
-      sec(0.62, 0.17, 0.15, 0.36, 2.6, 0.5, sx * 0.56), sec(0.35, 0.235, 0.19, 0.35, 3.0, 0.6, sx * 0.575),
-      sec(-0.20, 0.23, 0.18, 0.34, 3.2, 0.7, sx * 0.55), sec(-0.80, 0.18, 0.15, 0.30, 3.0, 0.7, sx * 0.47),
-      sec(-1.35, 0.12, 0.11, 0.25, 2.8, 0.7, sx * 0.36), sec(-1.85, 0.06, 0.06, 0.20, 2.4, 0.6, sx * 0.24),
-    ], { around: 40, steps: 6, capEnd: true, ...zr });
+      sec(0.66, 0.13, 0.12, 0.44, 3.2, 0.0, sx * 0.54), sec(0.45, 0.20, 0.155, 0.42, 3.0, 0.0, sx * 0.57),
+      sec(0.00, 0.22, 0.15, 0.38, 3.0, 0.1, sx * 0.56), sec(-0.55, 0.19, 0.12, 0.31, 2.8, 0.2, sx * 0.50),
+      sec(-1.10, 0.14, 0.085, 0.24, 2.6, 0.3, sx * 0.40), sec(-1.65, 0.08, 0.05, 0.18, 2.4, 0.3, sx * 0.28),
+      sec(-2.00, 0.04, 0.03, 0.15, 2.2, 0.3, sx * 0.20),
+    ], { around: 24, steps: 4, capEnd: true, ...zr });
     p.material = podPaint; pods.push(p);
-    const inl = loft('podInlet', scene, [sec(0.625, 0.14, 0.12, 0.365, 2.6, 0.5, sx * 0.56), sec(0.60, 0.14, 0.12, 0.365, 2.6, 0.5, sx * 0.56)],
-      { around: 24, steps: 1, capStart: true, ...zr });
+    const inl = loft('podInlet', scene, [sec(0.665, 0.11, 0.10, 0.445, 3.2, 0.0, sx * 0.54), sec(0.64, 0.11, 0.10, 0.445, 3.2, 0.0, sx * 0.54)],
+      { around: 16, steps: 1, capStart: true, ...zr });
     inl.material = black; pods.push(inl);
     // mirror on a stalk
     const mir = loft('mirror', scene, [sec(0.58, 0.07, 0.035, 0.80, 2.4, 0, sx * 0.47), sec(0.52, 0.075, 0.04, 0.80, 2.6, 0, sx * 0.47), sec(0.47, 0.06, 0.03, 0.80, 2.2, 0, sx * 0.47)],
-      { around: 20, steps: 2, capStart: true, capEnd: true, ...zr });
+      { around: 12, steps: 2, capStart: true, capEnd: true, ...zr });
     mir.material = paint; pods.push(mir);
     const stalk = ellTube('mirrorStalk', scene, [new Vector3(sx * 0.42, 0.80, 0.52), new Vector3(sx * 0.32, 0.70, 0.50), new Vector3(sx * 0.30, 0.60, 0.48)], 0.012, 0.006, 8);
     stalk.material = carbon; pods.push(stalk);
@@ -271,27 +233,30 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
     const a = -Math.PI * 0.86 + (i / 26) * Math.PI * 1.72;
     haloPath.push(new Vector3(Math.sin(a) * 0.32, 0.93 + Math.cos(a) * 0.02, -0.10 + Math.cos(a) * 0.42));
   }
-  const halo = ellTube('halo', scene, haloPath, 0.034, 0.028, 14);
-  halo.material = paint;
-  const pillar = ellTube('haloPillar', scene, [new Vector3(0, 0.74, 0.62), new Vector3(0, 0.84, 0.46), new Vector3(0, 0.935, 0.32)], 0.025, 0.02, 10, new Vector3(1, 0, 0));
-  pillar.material = paint;
+  const halo = ellTube('halo', scene, haloPath, 0.034, 0.028, 10);
+  halo.material = carbon;
+  const pillar = ellTube('haloPillar', scene, [new Vector3(0, 0.74, 0.62), new Vector3(0, 0.84, 0.46), new Vector3(0, 0.935, 0.32)], 0.025, 0.02, 8, new Vector3(1, 0, 0));
+  pillar.material = carbon;
   const haloMounts: Mesh[] = [];
   for (const sx of [1, -1]) {
-    const m = ellTube('haloMount', scene, [new Vector3(sx * 0.28, 0.92, -0.32), new Vector3(sx * 0.33, 0.80, -0.42), new Vector3(sx * 0.36, 0.70, -0.46)], 0.03, 0.025, 10);
-    m.material = paint; haloMounts.push(m);
+    const m = ellTube('haloMount', scene, [new Vector3(sx * 0.28, 0.92, -0.32), new Vector3(sx * 0.33, 0.80, -0.42), new Vector3(sx * 0.36, 0.70, -0.46)], 0.03, 0.025, 8);
+    m.material = carbon; haloMounts.push(m);
   }
   // T-camera pod on airbox
   const tcam = loft('tcam', scene, [sec(-0.42, 0.02, 0.02, 1.09, 2), sec(-0.46, 0.06, 0.035, 1.09, 2.4), sec(-0.60, 0.06, 0.035, 1.09, 2.4), sec(-0.64, 0.02, 0.02, 1.09, 2)],
-    { around: 16, steps: 2, ...zr });
+    { around: 10, steps: 2, ...zr });
   tcam.material = paint;
+  // rain light under the rear wing
+  const lampMesh = MeshBuilder.CreateBox('rainLight', { width: 0.09, height: 0.05, depth: 0.03 }, scene);
+  lampMesh.position.set(0, 0.40, -2.43); lampMesh.bakeCurrentTransformIntoVertices(); lampMesh.material = lamp;
 
   // ---------- front wing (separate part) ----------
   const fwParts: Mesh[] = [];
   const af = airfoil(0.10, 0.07, 12);
   const span = (y: number, z: number, chord: number, pitch: number, xin: number, xout: number, sweepUp = 0): any[] => {
     const st = [];
-    for (let i = 0; i <= 8; i++) {
-      const t = i / 8; const x = xin + (xout - xin) * t;
+    for (let i = 0; i <= 6; i++) {
+      const t = i / 6; const x = xin + (xout - xin) * t;
       st.push({ x, y: y + sweepUp * t * t, z: z - 0.08 * t * t, chord, pitch });
     }
     return st;
@@ -299,13 +264,15 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   for (const sx of [1, -1]) {
     const flip = (st: any[]) => st.map(s => ({ ...s, x: s.x * sx }));
     const order = (st: any[]) => sx > 0 ? st : st.reverse();
-    const e1 = wing('fw1', scene, af, order(flip(span(0.115, 3.12, 0.34, -0.08, 0.06, 0.96))));
-    const e2 = wing('fw2', scene, af, order(flip(span(0.165, 2.86, 0.20, -0.40, 0.22, 0.95, 0.03))));
-    const e3 = wing('fw3', scene, af, order(flip(span(0.215, 2.72, 0.15, -0.70, 0.30, 0.94, 0.05))));
-    e1.material = paint; e2.material = carbon; e3.material = paint;
-    fwParts.push(e1, e2, e3);
+    // four layered elements, each starting further out and curling up toward the tip
+    const e1 = wing('fw1', scene, af, order(flip(span(0.105, 3.14, 0.30, -0.06, 0.05, 0.97))));
+    const e2 = wing('fw2', scene, af, order(flip(span(0.145, 2.93, 0.19, -0.35, 0.18, 0.96, 0.04))));
+    const e3 = wing('fw3', scene, af, order(flip(span(0.185, 2.80, 0.15, -0.62, 0.26, 0.95, 0.07))));
+    const e4 = wing('fw4', scene, af, order(flip(span(0.225, 2.70, 0.12, -0.85, 0.34, 0.94, 0.10))));
+    e1.material = carbon; e2.material = carbon; e3.material = paint; e4.material = paint;
+    fwParts.push(e1, e2, e3, e4);
     // endplate
-    const ep: [number, number][] = [[0.07, 3.16], [0.30, 3.05], [0.33, 2.62], [0.20, 2.45], [0.07, 2.55]];
+    const ep: [number, number][] = [[0.07, 3.18], [0.30, 3.08], [0.37, 2.80], [0.36, 2.58], [0.20, 2.45], [0.07, 2.55]];
     const end = plate('fwEnd', scene, ep.map(([y, z]) => [y, z]) as [number, number][], 0.0, 0.012, 0.004);
     // plate() builds in x-z with thickness along y; rotate into a vertical plane at the wing tip
     end.rotation.z = Math.PI / 2; end.position.x = sx * 0.965 + (sx > 0 ? 0.006 : -0.006);
@@ -321,7 +288,7 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   const rwParts: Mesh[] = [];
   const raf = airfoil(0.12, 0.09, 12);
   const rspan = (y: number, z: number, chord: number, pitch: number) => {
-    const st = []; for (let i = 0; i <= 10; i++) { const t = i / 10; const x = -0.49 + 0.98 * t; st.push({ x, y: y - 0.02 * (1 - Math.cos(t * Math.PI * 2)) * 0.5, z, chord, pitch }); }
+    const st = []; for (let i = 0; i <= 8; i++) { const t = i / 8; const x = -0.49 + 0.98 * t; const e = 2 * t - 1; st.push({ x, y: y + 0.03 - 0.06 * e * e, z: z - 0.03 * e * e, chord: chord * (1.08 - 0.16 * e * e), pitch }); }
     return st;
   };
   const rw1 = wing('rwMain', scene, raf, rspan(0.86, -2.28, 0.34, -0.22)); rw1.material = paint;
@@ -329,11 +296,11 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   const beam = wing('beam', scene, raf, rspan(0.44, -2.30, 0.20, -0.15)); beam.material = carbon;
   rwParts.push(rw1, rw2, beam);
   for (const sx of [1, -1]) {
-    const ep: [number, number][] = [[0.50, -2.20], [0.88, -2.17], [1.03, -2.30], [1.04, -2.70], [0.78, -2.72], [0.50, -2.50]];
+    const ep: [number, number][] = [[0.48, -2.18], [0.86, -2.16], [0.99, -2.21], [1.05, -2.34], [1.05, -2.62], [0.98, -2.74], [0.76, -2.76], [0.48, -2.52]];
     const end = plate('rwEnd', scene, ep, 0, 0.014, 0.005);
     end.rotation.z = Math.PI / 2; end.position.x = sx * 0.505 + (sx > 0 ? 0.007 : -0.007); end.material = plain; rwParts.push(end);
   }
-  const swan = ellTube('swan', scene, [new Vector3(0, 0.50, -2.05), new Vector3(0, 0.75, -2.15), new Vector3(0, 0.95, -2.35), new Vector3(0, 0.92, -2.45)], 0.012, 0.06, 10, new Vector3(1, 0, 0));
+  const swan = ellTube('swan', scene, [new Vector3(0, 0.50, -2.05), new Vector3(0, 0.75, -2.15), new Vector3(0, 0.97, -2.35), new Vector3(0, 0.94, -2.45)], 0.012, 0.06, 8, new Vector3(1, 0, 0));
   swan.material = carbon; rwParts.push(swan);
   const rearWing = Mesh.MergeMeshes(rwParts, true, true, undefined, false, true)!;
   rearWing.name = 'rearWing';
@@ -348,17 +315,17 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
       [R, -h * 0.72], [R, h * 0.72], [R - 0.012, h * 0.9], [R - 0.045, h * 1.0], [Rr + 0.06, h * 1.02], [Rr + 0.015, h * 0.97], [Rr - 0.005, h * 0.82],
     ];
     const vmap = [1.0, 0.98, 0.9, 0.78, 0.71, 0.68, 0.32, 0.29, 0.22, 0.1, 0.02, 0.0];
-    const tyre = lathe('tyre', scene, prof, 56, vmap);
+    const tyre = lathe('tyre', scene, prof, 36, vmap);
     tyre.material = rubber;
     // aero wheel cover (outer side, +x), slightly concave, plus inner rim barrel
-    const cover = lathe('cover', scene, [[Rr - 0.005, h * 0.82], [Rr - 0.04, h * 0.80], [0.12, h * 0.72], [0.06, h * 0.74], [0.0, h * 0.76]], 40);
+    const cover = lathe('cover', scene, [[Rr - 0.005, h * 0.82], [Rr - 0.04, h * 0.80], [0.12, h * 0.72], [0.06, h * 0.74], [0.0, h * 0.76]], 24);
     cover.material = rim;
-    const barrel = lathe('barrel', scene, [[Rr - 0.005, -h * 0.82], [Rr - 0.02, -h * 0.80], [Rr - 0.02, h * 0.8]], 40);
+    const barrel = lathe('barrel', scene, [[Rr - 0.005, -h * 0.82], [Rr - 0.02, -h * 0.80], [Rr - 0.02, h * 0.8]], 24);
     barrel.material = rim;
     const nut = lathe('nut', scene, [[0.0, h * 0.86], [0.045, h * 0.86], [0.05, h * 0.78]], 6);
     nut.material = chrome;
     // brake duct drum on inner side
-    const duct = lathe('duct', scene, [[0.0, -h * 0.85], [0.17, -h * 0.85], [0.19, -h * 0.95], [0.19, -h * 1.25], [0.1, -h * 1.35]], 24);
+    const duct = lathe('duct', scene, [[0.0, -h * 0.85], [0.17, -h * 0.85], [0.19, -h * 0.95], [0.19, -h * 1.25], [0.1, -h * 1.35]], 16);
     duct.material = carbonMatte;
     return { tyre, cover, barrel, nut, duct };
   };
@@ -398,13 +365,13 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
       [new Vector3(sx * inX, 0.24, z - 0.15), new Vector3(sx * ax, 0.22, z - 0.02)],
       [new Vector3(sx * inX, 0.30, z - 0.10), new Vector3(sx * ax, 0.36, z - 0.15)],
     ];
-    for (const d of armDefs) { const a = ellTube('arm', scene, d, 0.032, 0.011, 8, new Vector3(0, 1, 0)); a.material = carbon; arms.push(a); }
+    for (const d of armDefs) { const a = ellTube('arm', scene, d, 0.032, 0.011, 6, new Vector3(0, 1, 0)); a.material = carbon; arms.push(a); }
     const armsMerged = Mesh.MergeMeshes(arms, true, true)!; armsMerged.name = 'arms';
     wheels.push({ pivot, spin, meshes: [merged, p.duct], arms: [armsMerged], left: c.left, front: c.front });
   }
 
   // ---------- assemble ----------
-  const bodyMeshes = [mono, tub, helm, vis, airbox, intake, fin, ...pods, floor, diffuser, halo, pillar, ...haloMounts, tcam];
+  const bodyMeshes = [mono, tub, helm, vis, airbox, intake, fin, ...pods, floor, diffuser, halo, pillar, ...haloMounts, tcam, lampMesh];
   const body = Mesh.MergeMeshes(bodyMeshes, true, true, undefined, false, true)!;
   body.name = 'carBody';
   const root = new Mesh('car', scene);

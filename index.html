@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="Slipangle" />
-<meta name="theme-color" content="#14213d" />
+<meta name="theme-color" content="#0a0b0e" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" href="/icon-192.png" />
 <meta name="claude:search" content="Slipangle is a light browser open-wheel racing game. Race a 20-round Grand Prix on real circuit layouts named by country, with tyre choices, weather, prize money and car upgrades, or drive timed laps, single races and a crash test." />
@@ -18,36 +18,40 @@
 <body>
 <canvas id="c" tabindex="0"></canvas>
 
-<!-- HUD: a pit board top left, the dash bottom right, the map top right -->
+<!-- HUD: small see-through panels in the four corners, red for what is yours -->
 <div id="hud" class="hidden">
-  <div id="pitboard" class="board">
-    <div class="plate hidden" id="posBox"><span class="lbl">Position</span><span class="val num"><span id="posVal">P10</span><span class="of">/20</span></span>
-      <span class="aside"><span class="lbl">Ahead</span> <span class="num" id="gapVal">--</span></span></div>
-    <div class="plate" id="lapBox"><span class="lbl" id="lapLbl">Lap</span><span class="val num" id="lapTime">0:00.000</span>
-      <span class="aside"><span class="lbl" id="bestLbl">Best</span> <span class="num" id="bestTime">--:--.---</span></span></div>
-    <div class="plate" id="deltaBox"><span class="lbl">Delta</span><span class="val num" id="delta">+0.000</span></div>
+  <div id="pitboard">
+    <div id="posBox" class="hidden">
+      <div class="chip"><span class="num" id="posVal">P10</span></div>
+      <div class="glass posInfo"><span class="lbl" id="posOf">of 20 cars</span><span class="aside"><span class="lbl">Ahead</span><span class="num" id="gapVal">--</span></span></div>
+    </div>
+    <div class="glass" id="lapBox">
+      <div class="lapMain"><span class="lbl" id="lapLbl">Lap</span><span class="val num" id="lapTime">0:00.000</span></div>
+      <div class="lapBest"><span class="lbl" id="bestLbl">Best</span><span class="num" id="bestTime">--:--.---</span></div>
+    </div>
+    <div class="glass" id="deltaBox"><span class="lbl">Delta</span><span class="val num" id="delta">+0.000</span></div>
+    <div id="tower" class="glass hidden"></div>
   </div>
   <div id="msg"></div>
-  <svg id="minimap" viewBox="0 0 100 100"><path id="mmPathBg" d="" /><path id="mmPath" d="" /><g id="mmCars"></g><circle id="mmDot" r="2.8" cx="0" cy="0" /></svg>
-  <div id="tower" class="board hidden"></div>
-  <div id="lights" class="board hidden"><i></i><i></i><i></i><i></i><i></i></div>
+  <svg id="minimap" viewBox="0 0 100 100"><path id="mmPathBg" d="" /><path id="mmPath" d="" /><g id="mmCars"></g><circle id="mmDot" r="3.4" cx="0" cy="0" /></svg>
+  <div id="lights" class="hidden"><i></i><i></i><i></i><i></i><i></i></div>
   <div id="hud-bottom">
-    <div id="dash" class="board">
+    <div id="dash" class="glass">
       <div id="shift"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
       <div id="dashRow">
-        <div id="speedBox" class="plate"><span class="num" id="speed">0</span><span class="unit">km/h</span></div>
-        <div id="gearBox" class="plate"><span id="gear">N</span></div>
+        <div id="speedBox"><span class="num" id="speed">0</span><span class="unit">km/h</span></div>
+        <div id="gearBox" class="chip"><span class="num" id="gear">N</span></div>
+        <div id="gBox"><span class="lbl">G</span><span class="num" id="gval">0.0</span></div>
       </div>
-      <div id="gBox"><span class="lbl">G-force</span> <span class="num" id="gval">0.0</span></div>
     </div>
   </div>
-  <div id="keysHint">W and S to drive and brake, A and D to steer. B to look back, C for camera, Esc for the menu and all controls.</div>
+  <div id="keysHint" class="glass">W and S to drive and brake, A and D to steer, B to look back, C for camera, Esc for the menu</div>
   <!-- on-screen controls for phones and tablets -->
   <div id="touch">
-    <div id="tSteer"><span class="tl"><svg viewBox="0 0 40 40" aria-hidden="true"><polygon points="28,6 28,34 8,20"/></svg></span><span class="tr"><svg viewBox="0 0 40 40" aria-hidden="true"><polygon points="12,6 12,34 32,20"/></svg></span></div>
+    <div id="tSteer"><span class="tl"><svg viewBox="0 0 40 40" aria-hidden="true"><polygon points="27,7 27,33 9,20"/></svg></span><span class="tr"><svg viewBox="0 0 40 40" aria-hidden="true"><polygon points="13,7 13,33 31,20"/></svg></span></div>
     <button id="tBrake" class="tbtn">Brake</button>
     <button id="tGas" class="tbtn">Gas</button>
-    <div id="tTop"><button id="tPause" class="tbtn small">Pause</button></div>
+    <div id="tTop"><button id="tPause" class="tbtn small" aria-label="Pause"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="3" width="4" height="14"/><rect x="12" y="3" width="4" height="14"/></svg></button></div>
   </div>
 </div>
 <div id="rotate"><div><p>Turn your phone sideways to drive.</p><p class="sub">If the screen doesn't turn, switch off rotation lock first.</p></div></div>
@@ -93,26 +97,31 @@
   <div class="btnrow"><button class="btn primary" id="raceAgain">Race again</button><button class="btn primary hidden" id="gpNext">Continue</button><button class="btn" id="raceMenu">Menu</button></div>
 </div>
 
-<!-- Menu: one tall pit board on the left, the circuit behind it -->
+<!-- Menu: a dark shade on the left over the circuit, red for the main choice -->
 <div id="menu">
-  <div id="menuBoard" class="board">
-    <h1 id="logo">Slipangle</h1>
-    <p id="tag">Open-wheel racing</p>
+  <div id="menuShade"></div>
+  <div id="menuBoard">
+    <div id="menuHead">
+      <h1 id="logo">Slipangle</h1>
+      <p id="tag"><i class="slash"></i>Open-wheel racing</p>
+    </div>
     <div id="menuBtns">
       <button class="btn primary big" id="gpBtn">Grand Prix <span class="sub" id="gpSub">20 real circuits, 2 laps each</span></button>
-      <button class="btn big" id="raceBtn">Race <span class="sub">Three laps against 19 cars</span></button>
-      <button class="btn big" id="ttBtn">Time trial <span class="sub">Beat your best lap</span></button>
-      <button class="btn big" id="ctBtn">Crash test <span class="sub">Launch the car at a wall</span></button>
-      <button class="btn" id="circBtn">Circuit <span class="sub">Pick where you race</span></button>
-      <div class="btnrow">
+      <div id="menuList">
+        <button class="btn row" id="raceBtn"><span class="t">Race</span><span class="sub">Three laps against 19 cars</span></button>
+        <button class="btn row" id="ttBtn"><span class="t">Time trial</span><span class="sub">Beat your best lap</span></button>
+        <button class="btn row" id="ctBtn"><span class="t">Crash test</span><span class="sub">Launch the car at a wall</span></button>
+        <button class="btn row" id="circBtn"><span class="t">Circuit</span><span class="sub">Pick where you race</span></button>
+      </div>
+      <div id="menuFoot">
         <button class="btn ghost" id="setBtn">Settings</button>
         <button class="btn ghost" id="credBtn">Credits</button>
+        <span id="bestLine"></span>
       </div>
     </div>
-    <div id="bestLine"></div>
     <p id="iosTip" class="hidden">For full screen on iPhone: tap Share, then Add to Home Screen, and open Slipangle from there.</p>
   </div>
-  <div id="loading"><div id="loadBar"><div id="loadFill"></div></div><div id="loadTxt">Loading…</div></div>
+  <div id="loading" class="glass"><div id="loadBar"><div id="loadFill"></div></div><div id="loadTxt">Loading…</div></div>
 </div>
 
 <div id="settings" class="panel hidden">
@@ -208,7 +217,7 @@
       <tr><td>Pause</td><td>Esc</td><td>Start</td></tr>
     </table>
     <p>There is no reset. If the car is wrecked, loses two wheels, ends up on its side or gets stuck, you are out (DNF).</p>
-    <p class="touchOnly">On a phone or tablet: the left arrows steer, Gas and Brake are on the right, and Pause is at the top. Change the view in Settings.</p>
+    <p class="touchOnly">On a phone or tablet: the left arrows steer, Gas and Brake are on the right, and the pause button is at the top. Change the view in Settings.</p>
   </div>
 </div>
 
