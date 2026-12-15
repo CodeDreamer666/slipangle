@@ -9,6 +9,7 @@ import havokWasmUrl from '@babylonjs/havok/lib/esm/HavokPhysics.wasm?url';
 import { loadSettings, saveSettings, detectQuality, Quality, Settings } from './settings';
 import { createEnv, Env } from './env';
 import { buildTrackData, buildTrackVisuals, Track, ROAD_HALF, KERB_W, CIRCUITS, circuitName } from './track';
+import { roundColour, circuitOutline, outlineSvg, countryCode } from './look';
 import { buildCar, triangleCount, CarVisual, addCarLods, instanceCar, Livery } from './carModel';
 import { Race, RacingLine, RaceCar } from './race';
 import { DRIVERS, TEAMS } from './teams';
@@ -422,7 +423,7 @@ class Game {
     for (const c of CIRCUITS) {
       const b = document.createElement('button');
       b.className = 'btn' + (c.id === this.T.id ? ' primary' : '');
-      b.innerHTML = `${c.name} <span class="sub">${(c.length / 1000).toFixed(2)} km${c.id === 'marrowdale' ? ', made up' : ', real layout'}</span>`;
+      b.innerHTML = `${outlineSvg(c.id, 'mini')}<span class="txt">${c.name} <span class="sub">${(c.length / 1000).toFixed(2)} km${c.id === 'marrowdale' ? ', made up' : ', real layout'}</span></span>`;
       b.onclick = () => {
         if (c.id === this.T.id) { show('circuits', false); return; }
         settings.circuit = c.id; saveSettings(settings);
@@ -996,6 +997,14 @@ class Game {
     $('gpRound').textContent = `Round ${g.round + 1} of ${g.calendar.length}`;
     $('gpCountry').textContent = circuitName(next.circuit);
     $('gpWeather').textContent = WEATHER_NAME[w]; $('gpWeather').className = 'wx ' + w;
+    // the next round is drawn as its race poster: the host country's colour and the circuit as one thick line
+    const [bg, ink] = roundColour(next.circuit);
+    const gpEl = $('gp'); gpEl.style.setProperty('--round', bg); gpEl.style.setProperty('--round-ink', ink);
+    const ol = circuitOutline(next.circuit);
+    $('gpMapPath').setAttribute('d', ol ? ol.d : '');
+    $('gpMapStart').setAttribute('cx', String(ol ? ol.sx : -10)); $('gpMapStart').setAttribute('cy', String(ol ? ol.sy : -10));
+    const info = CIRCUITS.find(c => c.id === next.circuit);
+    $('gpMeta').textContent = `2 laps, ${info ? (info.length / 1000).toFixed(2) : '?'} km`;
     $('gpMoney').textContent = money(g.money);
     const tb = $('gpTyres'); tb.innerHTML = '';
     for (const t of TYRES) {
@@ -1021,10 +1030,13 @@ class Game {
       html += `<tr class="${d === 0 ? 'me' : ''}"><td class="n">${k + 1}</td><td><span class="bar" style="background:${TEAMS[DRIVERS[d].team].secondary}"></span>${DRIVERS[d].name}</td><td class="n">${g.points[d]}</td></tr>`;
     });
     $('gpStand').innerHTML = html;
+    // the season as a strip of 20 small posters, in race order
     html = '';
     g.calendar.forEach((c, k) => {
-      const res = g.results[k];
-      html += `<tr class="${k === g.round ? 'next' : ''}"><td class="n">${k + 1}</td><td>${circuitName(c.circuit)}</td><td><span class="wx ${c.weather}">${WEATHER_NAME[c.weather]}</span></td><td class="n">${res ? `P${res.myPos} <span class="ty">${tyre(res.tyre).short}</span>` : ''}</td></tr>`;
+      const res = g.results[k]; const [cb, ci] = roundColour(c.circuit); const nm = circuitName(c.circuit);
+      const tip = `Round ${k + 1}, ${nm}, ${WEATHER_NAME[c.weather].toLowerCase()}${res ? `, you were P${res.myPos} on ${tyre(res.tyre).name.toLowerCase()}` : ''}`;
+      html += `<div class="cal ${c.weather}${k === g.round ? ' next' : ''}${res ? ' done' : ''}" style="--c:${cb};--ci:${ci}" title="${tip}" aria-label="${tip}">` +
+        `<span class="k">${k + 1}</span>${outlineSvg(c.circuit, 'mini')}<span class="r">${res ? `P${res.myPos}` : countryCode(c.circuit)}</span></div>`;
     });
     $('gpCal').innerHTML = html;
     $('gpLoadNote').textContent = next.circuit !== this.T.id ? `${circuitName(next.circuit)} loads when you start.` : '';

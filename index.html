@@ -120,27 +120,32 @@
   <button class="btn ghost" id="circClose">Close</button>
 </div>
 
-<!-- Grand Prix: the next race on the left, the season on the right -->
+<!-- Grand Prix: the next race as a poster on the left, the season on the right -->
 <div id="gp" class="panel hidden gp">
-  <div class="gphead"><h2>Grand Prix</h2><span class="lbl" id="gpRound">Round 1 of 20</span></div>
   <div class="gpgrid">
     <section class="gpnext">
-      <div class="nextplate"><span class="country" id="gpCountry">Australia</span><span class="wx" id="gpWeather">Dry</span><span class="lbl">2 laps</span></div>
+      <div class="poster" id="gpPoster">
+        <span class="round" id="gpRound">Round 1 of 20</span>
+        <span class="country" id="gpCountry">Australia</span>
+        <span class="meta"><span class="wx" id="gpWeather">Dry</span> <span id="gpMeta">2 laps, 5.27 km</span></span>
+        <svg id="gpMap" viewBox="0 0 100 100" aria-hidden="true"><path id="gpMapPath" d=""/><circle id="gpMapStart" r="3.5" cx="0" cy="0"/></svg>
+      </div>
       <div class="field">Tyres for this race</div>
       <div id="gpTyres"></div>
       <div class="note" id="gpTyreNote"></div>
       <label class="toggle"><input type="checkbox" id="gpRepair" /> <span id="gpRepairLbl">Bring a repair</span></label>
       <button class="btn primary big" id="gpGo">Start race</button>
       <div class="note" id="gpLoadNote"></div>
-      <div class="gpmoney"><span class="lbl">Money</span><span class="num" id="gpMoney">$1.50M</span></div>
-      <div class="btnrow"><button class="btn" id="gpShopBtn">Upgrades</button><button class="btn ghost" id="gpBack">Menu</button></div>
-      <button class="btn ghost" id="gpNew">Start a new Grand Prix</button>
     </section>
-    <section>
+    <section class="gpside">
+      <div class="gpmoney"><span class="lbl">Money</span><span class="num" id="gpMoney">$1.50M</span></div>
+      <div class="btnrow"><button class="btn" id="gpShopBtn">Upgrades</button><button class="btn" id="gpBack">Menu</button></div>
       <div class="field">Standings</div>
       <table class="gptable" id="gpStand"></table>
-      <div class="field">Calendar</div>
-      <div class="calwrap"><table class="gptable cal" id="gpCal"></table></div>
+      <div class="field">Season</div>
+      <div class="calstrip" id="gpCal"></div>
+      <div class="note">A blue bar means rain, a grey bar means damp. Plan your wet and intermediate sets for those rounds.</div>
+      <button class="btn ghost" id="gpNew">Start a new Grand Prix</button>
     </section>
   </div>
 </div>
