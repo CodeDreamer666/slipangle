@@ -19,3 +19,4 @@ src/generated/
 .visuals-test.mjs
 .race-test2.mjs
 .ss.mjs
+.bodycrash-test.mjs

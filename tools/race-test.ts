@@ -103,6 +103,8 @@ if (!process.argv.includes('solo')) {
     race.preStep(FIXED, noInput); pe._step(FIXED); race.postStep(FIXED);
     stepMs += performance.now() - a; steps++;
     if (race.phase !== 'go' && race.phase !== 'done') continue;
+    // RETIRE=t: the player's slot retires (DNF) t seconds into the race
+    if (process.env.RETIRE && !cars[0].out && race.time > Number(process.env.RETIRE)) { cars[0].out = true; cars[0].outT = race.time; console.log(`  ${cars[0].driver.code} retires at t=${race.time.toFixed(1)} in P${cars[0].pos}`); }
     if (process.env.DBGCAR && steps % 15 === 0) { const c = cars.find(x => x.driver.code === process.env.DBGCAR)!; if (race.time > Number(process.env.T0 ?? 0) && race.time < Number(process.env.T1 ?? 999)) console.log(`  ${c.driver.code} t=${race.time.toFixed(2)} d=${c.d.toFixed(0)} lat=${c.lat.toFixed(1)} v=${(c.spd * 3.6).toFixed(0)} in=${race.inputs[c.idx].throttle.toFixed(2)}/${race.inputs[c.idx].brake.toFixed(2)}/${race.inputs[c.idx].steer.toFixed(2)} ${c.ai!.dbg}`); }
     cars.forEach((c, i) => {
       const isOff = Math.abs(c.lat) > ROAD_HALF + KERB_W;
@@ -114,14 +116,14 @@ if (!process.argv.includes('solo')) {
     for (let i = 0; i < 20; i++) for (let j = 0; j < 20; j++) if (prevPos[i] > prevPos[j] && pos[i] < pos[j] && !cars[i].finished && !cars[j].finished) overtakes++;
     prevPos = pos;
     if (steps % (120 * 15) === 0) posLog.push(`t=${race.time.toFixed(0)}s: ` + cars.slice().sort((x, y) => x.pos - y.pos).slice(0, 6).map(c => c.driver.code).join(' '));
-    if (cars.every(c => c.finished)) break;
+    if (cars.every(c => c.finished || c.out)) break;
   }
   console.log(`\nRACE ${laps} laps, 20 cars. Start order: ${order.map(i => DRIVERS[i].code).join(' ')}`);
   for (const l of posLog) console.log('  ' + l);
   const res = cars.slice().sort((x, y) => x.pos - y.pos);
   const winner = res[0];
   for (const c of res) {
-    const t = c.finished ? (c === winner ? fmt(c.finishT) : '+' + (c.finishT - winner.finishT).toFixed(1) + ' s') : `DNF (${(c.prog / T.length).toFixed(2)} laps)`;
+    const t = c.out ? 'OUT (retired)' : c.finished ? (c === winner ? fmt(c.finishT) : '+' + (c.finishT - winner.finishT).toFixed(1) + ' s') : `DNF (${(c.prog / T.length).toFixed(2)} laps)`;
     console.log(`  P${String(c.pos).padStart(2)} ${c.driver.code} pace ${c.driver.pace.toFixed(3)}  ${t.padEnd(12)} best ${fmt(c.bestLap)}  off ${offT[c.idx].toFixed(1)} s  respawns ${c.respawns}  grid P${order.indexOf(c.idx) + 1}`);
   }
   // group contact events into incidents: same pair, less than 1.5 s apart

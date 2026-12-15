@@ -32,15 +32,7 @@ const z = () => car.body.transformNode.position.z;
 function start(v = 0) { car.reset(new Vector3(0, 0.03, 0), 0, 0); for (let i = 0; i < 60; i++) step({ throttle: 0, brake: 1, steer: 0 }); if (v) while (kmh() < v) step({ throttle: 1, brake: 0, steer: 0 }); }
 let fails = 0; const check = (ok: boolean, msg: string) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (!ok) fails++; };
 
-// boost: 100 to 250 km/h with and without, and the battery it uses
-const run = (boost: boolean) => { start(100); car.boost = boost; let t = 0; while (kmh() < 250 && t < 30) { step({ throttle: 1, brake: 0, steer: 0 }); t += FIXED; } const e = car.ers; car.boost = false; return [t, e]; };
-const [tN] = run(false), [tB, eB] = run(true);
-check(tB < tN - 0.15, `boost: 100-250 km/h in ${tB.toFixed(2)} s with boost, ${tN.toFixed(2)} s without; battery left ${(eB * 100).toFixed(0)}%`);
-// battery runs out, then braking fills it again
-start(100); car.boost = true; let t = 0; while (car.ers > 0 && t < 40) { step({ throttle: 1, brake: 0, steer: 0 }); t += FIXED; } car.boost = false;
-check(t > 15 && t < 25, `boost: a full battery lasts ${t.toFixed(1)} s`);
-let e0 = car.ers; t = 0; while (kmh() > 60) { step({ throttle: 0, brake: 1, steer: 0 }); t += FIXED; }
-check(car.ers > e0 + 0.1, `braking ${t.toFixed(1)} s from top speed to 60 km/h charged the battery to ${(car.ers * 100).toFixed(0)}%`);
+let t = 0;
 // brake bias: stopping from 250 km/h, aids on
 for (const b of [0.52, 0.58, 0.66]) {
   start(250); car.brakeBias = b; const z0 = z(); let st = 0;

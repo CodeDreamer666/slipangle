@@ -15,6 +15,7 @@
     "gravel": "rolldown tools/gravel-test.ts --platform node --format esm --file .gravel-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .gravel-test.mjs",
     "smooth": "rolldown tools/smooth-test.ts --platform node --format esm --file .smooth-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .smooth-test.mjs",
     "tyrewall": "rolldown tools/tyrewall-test.ts --platform node --format esm --file .tyrewall-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .tyrewall-test.mjs",
+    "bodycrash": "rolldown tools/bodycrash-test.ts --platform node --format esm --file .bodycrash-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .bodycrash-test.mjs",
     "visuals": "rolldown tools/visuals-test.ts --platform node --format esm --file .visuals-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .visuals-test.mjs",
     "wheel": "rolldown tools/wheel-test.ts --platform node --format esm --file .wheel-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .wheel-test.mjs"
   },

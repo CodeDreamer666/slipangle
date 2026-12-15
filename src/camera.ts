@@ -1,6 +1,6 @@
 // Cameras: first-person cockpit (driver's eyes, with the head moved by G-forces), low TV-style chase camera, far chase,
 // T-cam and orbit, plus a look-back view for each.
-import { Scene, FreeCamera, Vector3, Quaternion, TransformNode, Scalar } from '@babylonjs/core';
+import { Scene, FreeCamera, Vector3, Quaternion, TransformNode, Scalar, PhysicsRaycastResult } from '@babylonjs/core';
 
 export type CamMode = 'cockpit' | 'chase' | 'tcam' | 'far';
 
@@ -53,6 +53,7 @@ export class ChaseCam {
   /** True while the cockpit's own view (wheel, hands) should be drawn. */
   get inCockpit() { return this.mode === 'cockpit' && !this.orbit && !this.lookBack; }
 
+  private wallRay = new PhysicsRaycastResult();
   update(target: TransformNode, speed: number, dt: number, snap = false, motion?: CarMotion) {
     // recompute: the cached matrix is from the last frame, which puts a rigid camera metres behind the car at speed
     const m = target.computeWorldMatrix(true);
@@ -132,6 +133,22 @@ export class ChaseCam {
     // in the cockpit the near plane clips the driver's own helmet; the wheel and hands sit well beyond it
     this.cam.minZ = this.mode === 'cockpit' && !this.orbit && !this.lookBack ? 0.16 : 0.1;
     this.pos.copyFrom(wantPos); this.look.copyFrom(wantLook);
+    // a chase camera never looks through a barrier: when a wall stands between the car and the camera (the car up
+    // against it, or turned round), the camera comes in to the car's side of the wall
+    if (!this.orbit && (this.mode === 'chase' || this.mode === 'far')) {
+      const pe = this.cam.getScene().getPhysicsEngine() as any;
+      if (pe) {
+        const from = base.add(new Vector3(0, 0.9, 0));
+        pe.raycastToRef(from, this.pos, this.wallRay, { collideWith: 4 });
+        if (this.wallRay.hasHit) {
+          const d = this.wallRay.hitPointWorld.subtract(from);
+          const len = d.length();
+          const keep = Math.max(0.6, len - 0.45);
+          this.pos.copyFrom(from.add(d.normalize().scale(keep)));
+          this.pos.y = Math.max(this.pos.y, from.y + 0.35);   // look down over the car rather than from inside it
+        }
+      }
+    }
     if (this.mode !== 'cockpit' && this.mode !== 'tcam') this.pos.y = Math.max(this.pos.y, 0.5);
     // shake
     this.shakeT += dt;

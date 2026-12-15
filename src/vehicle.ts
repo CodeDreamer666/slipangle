@@ -7,7 +7,10 @@ import {
 import { CarVisual, CAR } from './carModel';
 import { Track, Surface } from './track';
 
-export const MASK = { CAR: 1, PARTS: 2, WALL: 4, PROPS: 8, GROUND: 16 };
+import type { BodyDents } from './dent';
+/** Velocity change in one crash (m/s, added up over ~0.15 s) that leaves the body unharmed, and the body damage per m/s past it. */
+const BODY_HIT_FREE = 3, BODY_PER_DV = 0.03;
+export const MASK = { CAR: 1, PARTS: 2, WALL: 4, PROPS: 8, GROUND: 16, GHOST: 32 };
 
 export interface Inputs { throttle: number; brake: number; steer: number; noReverse?: boolean; }
 export interface Aids { steering: boolean; abs: boolean; tc: boolean; }
@@ -24,8 +27,6 @@ const REV_LIMIT = 12400;
 const CLA = 4.6, CDA = 0.92, FRONT_AERO = 0.44;  // low enough drag to reach 360 km/h
 /** Default brake bias, the share of braking on the front axle. */
 export const BIAS_DEF = 0.58;
-/** Overtake boost: extra power from the battery, and how many seconds a full battery lasts. */
-const ERS_KW = 120, ERS_SECS = 20;
 /** Pit lane speed limit. */
 export const PIT_KMH = 80;
 /** Total brake torque over one front and one rear wheel (N·m). */
@@ -36,15 +37,15 @@ const MU0 = 1.75, ALPHA_P = 0.095, KAPPA_P = 0.10;
 const REAR_MU = 1.08, ALPHA_PR = 0.085;
 const MF_B = 1.10, MF_C = 1.85, MF_E = 0.15;
 const L_REST = 0.12;
-const SURF_MU: Record<Surface, number> = { road: 1, kerb: 1, grass: 0.58, gravel: 0.42, runoff: 0.92 };
+const SURF_MU: Record<Surface, number> = { road: 1, kerb: 1, grass: 0.58, gravel: 0.42, runoff: 0.92, sand: 0.45 };
 // The player's arcade car: off the road it still grips evenly front and rear, so it slows down but never spins.
-const ARCADE_MU: Record<Surface, number> = { road: 1, kerb: 1, grass: 0.8, gravel: 0.7, runoff: 0.95 };
+const ARCADE_MU: Record<Surface, number> = { road: 1, kerb: 1, grass: 0.8, gravel: 0.7, runoff: 0.95, sand: 0.72 };
 // Extra rolling drag per wheel off the road, in newtons: a fixed part plus a part that grows with speed, up to a cap.
 // Gravel slows a fast car hard (about 1 g) but still lets a car crawl out under power, at up to about 35 km/h, like
 // real F1 gravel traps. (A fixed 1700 N per wheel used to be more than the rear tyres could push on gravel, so a car
 // that stopped in a trap could never drive out.)
 const SURF_DRAG: Record<Surface, [number, number, number]> = {
-  road: [0, 0, 0], kerb: [0, 0, 0], grass: [250, 0, 250], gravel: [140, 62, 1800], runoff: [60, 4, 260],
+  road: [0, 0, 0], kerb: [0, 0, 0], grass: [250, 0, 250], gravel: [140, 62, 1800], runoff: [60, 4, 260], sand: [180, 45, 1300],
 };
 
 function mf(s: number) { const bs = MF_B * s; return Math.sin(MF_C * Math.atan(bs - MF_E * (bs - Math.atan(bs)))); }
@@ -85,16 +86,18 @@ export class Vehicle {
   gripMul = 1;
   /** Upgrades: engine power, brake force, downforce, drag, and how much drive is lost during a gear change. */
   powerMul = 1; brakeMul = 1; downMul = 1; dragUp = 1; shiftDip = 0.7;
+  /** How badly the main body (tub, sidepods, engine cover, floor) is smashed, 0 to 1. A smashed body loses power and
+   *  downforce. It only goes back to 0 on a reset or a repair. */
+  bodyDamage = 0;
+  /** Crumples the body meshes where they are hit (player's car only). */
+  dents: BodyDents | null = null;
+  /** Called when the body damage crosses a step (0.3, 0.6, 0.9). */
+  onBodyDamage: ((level: number) => void) | null = null;
+  private hitAcc = 0; private hitPeak = 0;
   private rDes = 0;
   // --- the steering wheel's controls (player car) ---
   /** Front share of the braking force, like the BB dial on a real wheel (0.52 to 0.66). */
   brakeBias = BIAS_DEF;
-  /** Battery charge for the overtake boost, 0 to 1. Filled by braking, used while boost is held. */
-  ers = 1;
-  /** Boost asked for (the overtake button is held). */
-  boost = false;
-  /** Boost actually giving power this step. */
-  boostOn = false;
   /** Pit lane speed limiter: holds the car at 80 km/h. */
   pitLimiter = false;
   /** Gearbox in neutral: the engine revs freely and drives nothing. */
@@ -168,6 +171,16 @@ export class Vehicle {
     this.body.getCollisionObservable().add(e => this.onCollision(e));
   }
 
+  /** A retired car (DNF) is a ghost: other cars drive through it, while it still sits on the ground and walls. */
+  ghost = false;
+  setGhost(on: boolean) {
+    if (this.ghost === on) return;
+    this.ghost = on;
+    const m = on ? MASK.GHOST : MASK.CAR;
+    for (const s of this.shapes) s.shape.filterMembershipMask = m;
+    if (this.body.shape) this.body.shape.filterMembershipMask = m;
+  }
+
   private makeBox(pos: Vector3, ext: Vector3, key: string, collide = MASK.WALL | MASK.PROPS | MASK.PARTS | MASK.GROUND | MASK.CAR): PhysicsShape {
     const s = new PhysicsShapeBox(Vector3.Zero(), Quaternion.Identity(), ext, this.scene);
     s.material = { friction: key === 'floor' ? 0.32 : 0.45, restitution: 0.12 };
@@ -178,7 +191,7 @@ export class Vehicle {
   private rebuildShape() {
     const c = new PhysicsShapeContainer(this.scene);
     for (const s of this.shapes) if (!this.detached.has(s.key)) c.addChild(s.shape, s.pos, Quaternion.Identity());
-    c.filterMembershipMask = MASK.CAR;
+    c.filterMembershipMask = this.ghost ? MASK.GHOST : MASK.CAR;
     const old = this.body.shape;
     const lv = this.body.getLinearVelocity(), av = this.body.getAngularVelocity();
     this.body.shape = c;
@@ -193,12 +206,14 @@ export class Vehicle {
   }
 
   reset(pos: Vector3, heading: number, speed = 0, keepDamage = false) {
+    this.setGhost(false);
     if (!keepDamage) {
       for (const l of this.looseBodies) l.body?.dispose();
       this.looseBodies = [];
       this.restoreParts();
       this.detached.clear();
       this.aeroF = this.aeroR = this.dragMul = 1;
+      this.bodyDamage = 0; this.dents?.repair();
     }
     this.airTime = 0;
     const root = this.vis.root;
@@ -214,7 +229,7 @@ export class Vehicle {
     this.body.setAngularVelocity(Vector3.Zero());
     for (const w of this.wheels) { w.omega = speed / w.R; if (!keepDamage) w.attached = true; w.comp = 0.016; w.brakeScale = 1; }
     this.gear = speed > 0 ? this.gearFor(speed) : 1; this.reverse = false; this.steer = 0;
-    this.ers = 1; this.boost = this.boostOn = false; this.pitLimiter = false; this.neutral = false;
+    this.pitLimiter = false; this.neutral = false;
     this.tyreT = [70, 70, 70, 70];
     this.velHist = [];
     this.lastImpactT = -1;
@@ -228,6 +243,7 @@ export class Vehicle {
     this.restoreParts();
     this.detached.clear();
     this.aeroF = this.aeroR = this.dragMul = 1;
+    this.bodyDamage = 0; this.dents?.repair();
     this.rebuildShape();
     for (const w of this.wheels) { if (!w.attached) { w.attached = true; w.omega = this.fwdSpeed / w.R; w.comp = 0.016; } w.brakeScale = 1; }
   }
@@ -260,6 +276,8 @@ export class Vehicle {
   /** Called before each fixed physics substep. */
   preStep(dt: number, inp: Inputs) {
     this.time += dt;
+    this.dents?.update(this.time);
+    this.hitAcc *= Math.exp(-dt / 0.15); this.hitPeak = Math.min(this.hitPeak, this.hitAcc);
     const body = this.body; const root = this.vis.root;
     root.computeWorldMatrix(true);
     const M = root.getWorldMatrix();
@@ -328,12 +346,7 @@ export class Vehicle {
       if ((roadRpm(this.gear) > UPSHIFT_RPM || this.rpm > REV_LIMIT - 100) && this.gear < 8 && !spinning) { this.gear++; this.shiftTimer = 0.03; }
       else if (this.gear > 1 && roadRpm(this.gear - 1) < (throttle > 0.3 ? DOWNSHIFT_RPM - 1000 : DOWNSHIFT_RPM) && !clutchSlip) { this.gear--; this.shiftTimer = 0.05; }
     }
-    // overtake boost: extra power while the battery lasts; braking (and a little lifting off) charges it back up
-    this.boostOn = this.boost && this.ers > 0 && throttle > 0.3 && !this.reverse && !this.neutral && this.fwdSpeed > 3;
-    if (this.boostOn) this.ers = Math.max(0, this.ers - dt / ERS_SECS);
-    else if (brake > 0.05 && this.fwdSpeed > 8) this.ers = Math.min(1, this.ers + dt * brake / 14);
-    else if (throttle < 0.05 && this.fwdSpeed > 20) this.ers = Math.min(1, this.ers + dt / 90);
-    let tEng = this.powerMul * Math.min(this.boostOn ? 760 : 640, (P_MAX + (this.boostOn ? ERS_KW * 1000 : 0)) / Math.max(engOmega, 400));
+    let tEng = this.powerMul * (1 - 0.35 * this.bodyDamage) * Math.min(640, P_MAX / Math.max(engOmega, 400));
     // the rev limiter: power fades out over the last 200 rpm, so 8th gear holds the car at 360 km/h
     tEng *= Math.max(0, Math.min(1, (REV_LIMIT - this.rpm) / 200));
     let driveT = tEng * throttle * ratio * 0.93;
@@ -358,7 +371,8 @@ export class Vehicle {
     // downforce needs the car upright and near the ground; a tumbling or flying car gets almost none
     const upright = Math.max(0, up.y);
     const aeroScale = upright * upright * (this.airTime > 0.08 ? 0.12 : 1);
-    const dfF = q * CLA * this.downMul * FRONT_AERO * this.aeroF * aeroScale, dfR = q * CLA * this.downMul * (1 - FRONT_AERO) * this.aeroR * aeroScale;
+    const bodyAero = 1 - 0.3 * this.bodyDamage;
+    const dfF = q * CLA * this.downMul * FRONT_AERO * this.aeroF * aeroScale * bodyAero, dfR = q * CLA * this.downMul * (1 - FRONT_AERO) * this.aeroR * aeroScale * bodyAero;
     const pF = Vector3.TransformCoordinates(new Vector3(0, 0.3, CAR.frontZ), M);
     const pR = Vector3.TransformCoordinates(new Vector3(0, 0.3, CAR.rearZ), M);
     body.applyImpulse(up.scale(-dfF * dt), pF);
@@ -383,7 +397,7 @@ export class Vehicle {
       wh.hint = qy.i; wh.surface = qy.surface;
       let bump = 0;
       if (qy.surface === 'kerb') { wh.kerbPhase += Math.abs(this.fwdSpeed) * dt; bump = 0.016 + 0.006 * Math.sin(wh.kerbPhase * Math.PI * 2 / 1.0); }  // a small rumble, never a launch
-      else if (qy.surface === 'gravel') bump = 0.004 * Math.sin(this.time * 90 + wh.hard.x * 10);
+      else if (qy.surface === 'gravel' || qy.surface === 'sand') bump = 0.004 * Math.sin(this.time * 90 + wh.hard.x * 10);
       else if (qy.surface === 'grass') bump = 0.006 * Math.sin(this.time * 31 + wh.hard.z * 7);
       wh.comp = Math.max(0, rayLen - hitDist + bump);
       if (wh.comp <= 0) { wh.contact = false; wh.load = 0; this.spinFree(wh, dt, wh.front ? 0 : driveT / 2, brake); continue; }
@@ -549,14 +563,43 @@ export class Vehicle {
       return Math.hypot(dx, dy, dz);
     };
     const thr: Record<string, number> = { frontWing: 2.0, nose: 4.5, rearWing: 4.0, wFR: 4.0, wFL: 4.0, wRR: 4.8, wRL: 4.8 };
+    // barriers and tyre walls are a real crash: the car breaks there as easily as in the crash test,
+    // even in a race where knocks with other cars and kerbs are softened
+    const otherName = other?.transformNode?.name ?? '';
+    const tough = otherName === 'barrierCol' || otherName === 'tyreCol' ? Math.min(1, this.toughness) : this.toughness;
     for (const key of Object.keys(thr) as PartKey[]) {
       if (this.detached.has(key)) continue;
       const d = near(key);
-      if (d < 0.35 && dv * (isGround ? 0.6 : 1) > thr[key] * this.toughness) candidates.push([key, d]);
+      if (d < 0.35 && dv * (isGround ? 0.6 : 1) > thr[key] * tough) candidates.push([key, d]);
     }
     // a really big hit shakes loose parts anywhere
-    if (dv > 8 * this.toughness) for (const key of Object.keys(thr) as PartKey[]) if (!this.detached.has(key) && Math.random() < Math.min(0.6, (dv - 6 * this.toughness) * 0.06)) candidates.push([key, 1]);
+    if (dv > 8 * tough) for (const key of Object.keys(thr) as PartKey[]) if (!this.detached.has(key) && Math.random() < Math.min(0.6, (dv - 6 * tough) * 0.06)) candidates.push([key, 1]);
     for (const [key] of candidates) this.detach(key, e.normal ?? Vector3.Up(), dv);
+    // the main body crumples too. A crash is spread over many contact events, so they are added up over a short
+    // window; the body takes damage as that total rises past what a firm nudge gives.
+    const hitDv = isGround ? (dv > 6 ? (dv - 6) * 0.5 : 0) : dv;
+    if (hitDv > 0.3) {
+      this.hitAcc += hitDv / tough;
+      const over = Math.max(0, this.hitAcc - BODY_HIT_FREE), was = Math.max(0, this.hitPeak - BODY_HIT_FREE);
+      if (over > was) {
+        const inc = over - was;
+        this.hitPeak = this.hitAcc;
+        const before = this.bodyDamage;
+        this.bodyDamage = Math.min(1, this.bodyDamage + inc * BODY_PER_DV);
+        for (const step of [0.3, 0.6, 0.9]) if (before < step && this.bodyDamage >= step) this.onBodyDamage?.(step);
+        if (this.dents) {
+          // dent the panel nearest the contact (wheels and wings stick out past the body), pushed in toward the middle
+          const z = Math.max(-2.6, Math.min(2.9, lp.z));
+          const half = z > 1.0 ? 0.22 : z > -1.45 ? (z > 0.5 ? 0.42 : 0.76) : 0.34;
+          const c = new Vector3(Math.max(-half, Math.min(half, lp.x)), Math.max(0.15, Math.min(0.85, lp.y)), z);
+          const inLocal = new Vector3(-c.x, 0.45 - c.y, -c.z * 0.25);
+          if (inLocal.lengthSquared() < 1e-4) inLocal.set(0, -1, 0);
+          const M = this.vis.root.getWorldMatrix();
+          const inward = Vector3.TransformNormal(inLocal.normalize(), M).normalize();
+          this.dents.dent(Vector3.TransformCoordinates(c, M), inward, Math.min(0.12, inc * 0.03), 0.45 + Math.min(0.4, this.hitAcc * 0.025));
+        }
+      }
+    }
   }
 
   detach(key: PartKey, normal: Vector3, dv: number) {

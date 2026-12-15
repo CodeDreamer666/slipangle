@@ -141,6 +141,12 @@ export class Effects {
     fs.manualEmitCount = Math.max(0, fs.manualEmitCount) + n;
   }
 
+  /** A thin trail of smoke from a smashed engine cover; k 0..1 is how bad the damage is. */
+  engineSmoke(p: Vector3, k: number) {
+    (this.bigSmoke.emitter as Vector3).copyFrom(p);
+    this.bigSmoke.manualEmitCount = Math.max(0, this.bigSmoke.manualEmitCount) + (k > 0.85 ? 2 : 1);
+  }
+
   impact(p: Vector3, strength: number, vel: Vector3) {
     (this.bigSmoke.emitter as Vector3).copyFrom(p);
     this.bigSmoke.manualEmitCount = Math.max(0, this.bigSmoke.manualEmitCount) + Math.round(Math.min(60, 8 + strength * 2));

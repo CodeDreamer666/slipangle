@@ -9,11 +9,14 @@ import havokWasmUrl from '@babylonjs/havok/lib/esm/HavokPhysics.wasm?url';
 import { loadSettings, saveSettings, detectQuality, Quality, Settings } from './settings';
 import { createEnv, Env } from './env';
 import { buildTrackData, buildTrackVisuals, Track, ROAD_HALF, KERB_W, CIRCUITS, circuitName } from './track';
+import { roundColour, circuitOutline, outlineSvg, countryCode } from './look';
 import { buildCar, triangleCount, CarVisual, addCarLods, instanceCar, Livery } from './carModel';
 import { Race, RacingLine, RaceCar } from './race';
 import { DRIVERS, TEAMS } from './teams';
-import { Vehicle, Inputs, PIT_KMH } from './vehicle';
+import { Vehicle, Inputs } from './vehicle';
 import { Input } from './input';
+import { BodyDents } from './dent';
+import { setupTouch } from './touch';
 import { ChaseCam } from './camera';
 import { Cockpit } from './cockpit';
 import { PoseLerp } from './interp';
@@ -69,7 +72,8 @@ async function boot() {
     asphaltA: tl('./tex/asphalt_albedo.jpg'), asphaltN: tl('./tex/asphalt_normal.jpg'), asphaltORM: tl('./tex/asphalt_orm.jpg'),
     grassA: tl('./tex/grass_albedo.jpg'), grassN: tl('./tex/grass_normal.jpg'), gravelA: tl('./tex/gravel_albedo.jpg'), gravelN: tl('./tex/gravel_normal.jpg'),
     concreteA: tl('./tex/concrete_albedo.jpg'), concreteN: tl('./tex/concrete_normal.jpg'), crowd: tl('./tex/crowd.jpg'),
-    trees: [tl('./tex/tree0.png'), tl('./tex/tree1.png'), tl('./tex/tree2.png')],
+    sandA: tl('./tex/sand_albedo.jpg'),
+    trees: [tl('./tex/tree0.png'), tl('./tex/tree1.png'), tl('./tex/tree2.png'), tl('./tex/tree3.png')],
   };
   for (const t of Object.values(tex)) if (t instanceof Texture) t.anisotropicFilteringLevel = quality === 'low' ? 4 : 8;
   const carbonAlb = tl('./tex/carbon_albedo.jpg'), carbonNrm = tl('./tex/carbon_normal.jpg');
@@ -143,13 +147,16 @@ class Game {
   gp: GPState | null = loadGP();
   gpRace = false; gpDone = false;
   repairArmed = false; repairUsed = false; pendingRepair = false;
+  /** Out of the race or run (DNF): the car is wrecked, lost two wheels, is upside down or is stuck. */
+  dnf = false; private flipT = 0; private stuckT = 0;
   weather: Weather = 'dry';
   gpTyre: TyreId = 'medium'; gpRepair = false;
 
   constructor(public scene: Scene, public env: Env, public T: Track, public car: CarVisual, public tex: { smokeTex: Texture; sparkTex: Texture; concreteN: Texture }) {
     this.vehicle = new Vehicle(scene, car, T, { steering: true, abs: true, tc: true });
+    this.vehicle.dents = new BodyDents([car.body, car.nose]);
     this.vehicle.arcade = true;
-    this.vehicle.brakeBias = Math.max(0.52, Math.min(0.66, Number(settings.brakeBias) || 0.58));
+    this.vehicle.brakeBias = 0.58; // fixed: the brake bias key was removed
     this.cam = new ChaseCam(scene);
     this.cam.shakeScale = settings.cameraShake ? 1 : 0;
     this.cam.headScale = settings.headMovement ? 1 : 0;
@@ -219,8 +226,8 @@ class Game {
       else if (this.autoOn) {
         const p = this.car.root.position; const f = Vector3.TransformNormal(Vector3.Forward(), this.car.root.computeWorldMatrix(true));
         this.hint = this.auto.drive(p, f, v.fwdSpeed, this.hint, inp);
-      } else { inp.throttle = this.input.state.throttle; inp.brake = this.input.state.brake; inp.steer = this.input.state.steer; }
-      v.boost = (mode === 'tt' || mode === 'race') && !this.autoOn && !paused && this.input.boost;
+      } else if (this.dnf) { inp.throttle = 0; inp.brake = 1; inp.steer = 0; }
+      else { inp.throttle = this.input.state.throttle; inp.brake = this.input.state.brake; inp.steer = this.input.state.steer; }
       if (mode === 'race' && this.race) this.race.preStep(FIXED, inp);
       else v.preStep(FIXED, inp);
     });
@@ -229,6 +236,7 @@ class Game {
       else this.vehicle.postStep(FIXED);
       if (mode === 'tt') this.lapStep(FIXED);
       if (mode === 'crashRun') this.crashStep(FIXED);
+      this.checkDnf(FIXED);
     });
   }
 
@@ -247,13 +255,23 @@ class Game {
       }
     };
     v.onScrape = (p, k) => { this.fx.floorSparks(p, v.body.getLinearVelocity(), k); this.sound.scrape(k); };
+    v.onBodyDamage = level => {
+      if (mode !== 'tt' && mode !== 'race') return;
+      if (level >= 0.6 && mode === 'race' && this.gpRace && this.repairArmed && !this.repairUsed) { this.pendingRepair = true; this.flash('Heavy body damage. Your repair fixed the car.', 4); return; }
+      if (level >= 0.9) return; // the DNF message says it
+      if (level >= 0.6) this.flash('Heavy body damage: the car is losing power and grip. One more big hit and you are out.', 4);
+      else this.flash('Body damaged: a little less power and grip.', 3);
+    };
     v.onDetach = (key, node) => {
       this.fx.sparkAt(node.getAbsolutePosition(), 25, v.body.getLinearVelocity().scale(0.4));
       if (mode === 'tt' || mode === 'race') {
         const names: Record<string, string> = { frontWing: 'Front wing', nose: 'Nose', rearWing: 'Rear wing', wFR: 'A wheel', wFL: 'A wheel', wRR: 'A wheel', wRL: 'A wheel' };
         if (mode === 'race' && this.gpRace && this.repairArmed && !this.repairUsed) { this.pendingRepair = true; this.flash(`${names[key] ?? 'A part'} broke off. Your repair fixed the car.`, 4); }
-        else if (mode === 'race' && this.gpRace) this.flash(`${names[key] ?? 'A part'} broke off. ${this.repairUsed ? 'Your repair is used up' : 'You brought no repair'} for this race.`, 4);
-        else this.flash(`${names[key] ?? 'A part'} broke off. Press R to fix the car.`, 4);
+        else {
+          const extra = key.startsWith('w') ? ' Lose another wheel and you are out.' : '';
+          const gp = mode === 'race' && this.gpRace ? ` ${this.repairUsed ? 'Your repair is used up' : 'You brought no repair'} for this race.` : '';
+          this.flash(`${names[key] ?? 'A part'} broke off.${gp}${extra}`, 4);
+        }
       }
     };
   }
@@ -344,6 +362,8 @@ class Game {
     const v = this.vehicle; const M = this.car.root.getWorldMatrix();
     const right = Vector3.TransformNormal(Vector3.Right(), M).normalize();
     let kerb = false;
+    // a badly smashed body smokes from the engine cover
+    if (v.bodyDamage > 0.55 && Math.random() < (v.bodyDamage - 0.45) * 0.6) this.fx.engineSmoke(Vector3.TransformCoordinates(new Vector3(0, 0.85, -1.7), M), v.bodyDamage);
     v.wheels.forEach((w, i) => {
       if (!w.attached || !w.contact) { this.fx.skidMark(i, w.contactPoint, right, w.W, 0); return; }
       const s = Math.hypot(w.slipK / 0.1, Math.tan(w.slipA) / 0.095);
@@ -422,7 +442,7 @@ class Game {
     for (const c of CIRCUITS) {
       const b = document.createElement('button');
       b.className = 'btn' + (c.id === this.T.id ? ' primary' : '');
-      b.innerHTML = `${c.name} <span class="sub">${(c.length / 1000).toFixed(2)} km${c.id === 'marrowdale' ? ', made up' : ', real layout'}</span>`;
+      b.innerHTML = `${outlineSvg(c.id, 'mini')}<span class="txt">${c.name} <span class="sub">${(c.length / 1000).toFixed(2)} km${c.id === 'marrowdale' ? ', made up' : ', real layout'}</span></span>`;
       b.onclick = () => {
         if (c.id === this.T.id) { show('circuits', false); return; }
         settings.circuit = c.id; saveSettings(settings);
@@ -471,7 +491,7 @@ class Game {
     this.hint = s.i; this.lastD = this.T.length - 10;
     this.lapRunning = false; this.lapTime = 0; this.lapDist = 0; this.lapValid = true; this.curSplits = []; this.lastLap = Infinity;
     this.fx.clearSkids();
-    this.cam.orbit = false; this.camMode = this.camMode === 'tv' ? settings.camera : this.camMode; this.cam.mode = this.camMode as any;
+    this.cam.orbit = false; this.camMode = settings.camera; this.cam.mode = this.camMode as any; this.dnf = false; this.flipT = 0; this.stuckT = 0;
     this.cam.snap(this.car.root);
     this.input.reset();
     canvas.focus();
@@ -705,35 +725,16 @@ class Game {
     $('pauseSet').onclick = () => this.openSettings();
     $('quitBtn').onclick = () => { if (mode === 'race' && this.gpRace) { this.gpRace = false; this.openGP(); } else this.enterMenu(); };
     this.input.onPress = code => {
-      if (code === 'KeyR') { if (mode === 'race') this.resetPlayer(); else this.restart(); }
+      if (code === 'KeyR') { if (mode === 'crashRun' || mode === 'crashDone' || mode === 'replay') this.restart(); } // no reset while driving
       else if (code === 'Escape') { if (mode === 'tt' || mode === 'race' || mode === 'crashRun' || mode === 'crashDone') this.togglePause(); else if (mode === 'crashSetup') this.enterMenu(); }
       else if (code === 'KeyC') this.cycleCam();
-      else if (code === 'KeyF') { this.showFps = !this.showFps; $('fps').textContent = ''; }
       else if (code === 'Enter' && (mode === 'crashSetup')) this.launch();
-      else if (['BracketLeft', 'BracketRight', 'Minus', 'Equal', 'KeyP', 'KeyN', 'Tab'].includes(code)) this.wheelButton(code);
-      else if (code === 'KeyM') { this.sound.muted = !this.sound.muted; try { localStorage.setItem('slipangle.mute', this.sound.muted ? '1' : '0'); } catch { /* storage blocked */ } }
     };
-  }
-  /** The steering wheel's buttons: brake bias, pit limiter, neutral and the screen page dial. */
-  wheelButton(code: string) {
-    if ((mode !== 'tt' && mode !== 'race') || paused || this.autoOn) return;
-    const v = this.vehicle;
-    if (code === 'BracketLeft' || code === 'BracketRight' || code === 'Minus' || code === 'Equal') {
-      const step = code === 'BracketRight' || code === 'Equal' ? 0.005 : -0.005;
-      v.brakeBias = Math.round(Math.max(0.52, Math.min(0.66, v.brakeBias + step)) * 1000) / 1000;
-      settings.brakeBias = v.brakeBias; saveSettings(settings);
-      this.flash(`Brake bias ${(v.brakeBias * 100).toFixed(1)}% front`, 1);
-    } else if (code === 'KeyP') {
-      v.pitLimiter = !v.pitLimiter;
-      this.flash(v.pitLimiter ? `Pit limiter on, ${PIT_KMH} km/h` : 'Pit limiter off', 1.2);
-    } else if (code === 'KeyN') {
-      if (!v.neutral && v.speed * 3.6 > 100) { this.flash('Neutral works below 100 km/h', 1.2); return; }
-      v.neutral = !v.neutral;
-      this.flash(v.neutral ? 'Neutral. Press N to drive.' : 'In gear', 1.2);
-    } else if (code === 'Tab') {
-      const name = this.cockpit.nextPage();
-      this.flash(`Wheel screen: ${name.charAt(0) + name.slice(1).toLowerCase()}`, 1);
-    }
+    setupTouch(this.input);
+    // turning a phone upright while driving pauses the game
+    matchMedia('(orientation: portrait)').addEventListener('change', e => {
+      if (e.matches && document.body.classList.contains('touch') && !paused && (mode === 'tt' || mode === 'race')) this.togglePause();
+    });
   }
   cycleCam() {
     const order: ('cockpit' | 'chase' | 'far' | 'tcam' | 'tv')[] = mode === 'tt' || mode === 'race' ? ['cockpit', 'chase', 'far', 'tcam'] : ['tv', 'cockpit', 'chase', 'far', 'tcam'];
@@ -744,6 +745,33 @@ class Game {
     if (this.camMode !== 'tv') {
       this.cam.mode = this.camMode; this.cam.snap(this.car.root);
       settings.camera = this.camMode; saveSettings(settings); // remember the player's pick
+    }
+  }
+  /** DNF: out of the race (or the time-trial run) when the car is wrecked, lost two wheels, has been upside down or
+   *  on its side for 3 s, or cannot move for 12 s while you press gas or brake. There is no reset. */
+  checkDnf(dt: number) {
+    if (this.dnf || paused || this.pendingRepair) return;
+    const r = this.race;
+    if (mode === 'race') { if (!r || r.phase === 'grid' || r.phase === 'lights' || r.player!.finished) return; }
+    else if (mode !== 'tt') return;
+    const v = this.vehicle;
+    const wheelsOff = (['wFR', 'wFL', 'wRR', 'wRL'] as const).filter(k => v.detached.has(k)).length;
+    const q = this.car.root.rotationQuaternion; const up = q ? 1 - 2 * (q.x * q.x + q.z * q.z) : 1;
+    this.flipT = up < 0.3 ? this.flipT + dt : 0;
+    const trying = this.inputs.throttle > 0.3 || this.inputs.brake > 0.3;
+    this.stuckT = v.speed < 1.5 && trying ? this.stuckT + dt : 0;
+    const why = v.bodyDamage >= 0.9 ? 'the car is wrecked' : wheelsOff >= 2 ? 'the car lost two wheels'
+      : this.flipT > 3 ? 'the car is on its side or upside down' : this.stuckT > 12 ? 'the car is stuck' : '';
+    if (why) this.retire(why);
+  }
+  retire(why: string) {
+    this.dnf = true;
+    if (mode === 'race' && this.race) {
+      const me = this.race.player!; me.out = true; me.outT = this.race.time;
+      this.flash(`DNF: ${why}. You are out of this race.`, 5);
+    } else {
+      this.flash(`DNF: ${why}. Starting a new run.`, 3);
+      setTimeout(() => { if (mode === 'tt' && this.dnf) this.startTimeTrial(); }, 3000);
     }
   }
   restart() {
@@ -768,6 +796,17 @@ class Game {
       };
     }
     $('qNote').textContent = `Now on ${quality}. Graphics chip: ${det.gpu.slice(0, 60)}`;
+    // the view: on phones this is the only place to change it
+    const cseg = $('camSeg');
+    for (const b of Array.from(cseg.querySelectorAll('button'))) {
+      const btn = b as HTMLButtonElement;
+      btn.classList.toggle('on', btn.dataset.c === settings.camera);
+      btn.onclick = () => {
+        const c = btn.dataset.c as Settings['camera']; settings.camera = c; saveSettings(settings);
+        for (const x of Array.from(cseg.children)) x.classList.toggle('on', x === btn);
+        if ((mode === 'tt' || mode === 'race') && this.camMode !== 'tv') { this.camMode = c; this.cam.mode = c; this.cam.snap(this.car.root); }
+      };
+    }
     const shk = $<HTMLInputElement>('optShake'); shk.checked = settings.cameraShake;
     shk.onchange = () => { settings.cameraShake = shk.checked; saveSettings(settings); this.cam.shakeScale = shk.checked ? 1 : 0; };
     const hd = $<HTMLInputElement>('optHead'); hd.checked = settings.headMovement;
@@ -858,7 +897,7 @@ class Game {
     this.race = race; this.raceEndT = -1; this.resultT = 0; this.towerT = 0;
     this.hint = race.cars[0].hint;
     this.fx.clearSkids();
-    this.cam.orbit = false; this.camMode = this.camMode === 'tv' ? settings.camera : this.camMode; this.cam.mode = this.camMode as any;
+    this.cam.orbit = false; this.camMode = settings.camera; this.cam.mode = this.camMode as any; this.dnf = false; this.flipT = 0; this.stuckT = 0;
     this.cam.snap(this.car.root);
     this.input.reset();
     // minimap dots for the other cars
@@ -875,12 +914,6 @@ class Game {
     const cam = this.scene.activeCamera; if (!cam || !this.race) return;
     for (const c of this.race.cars) if (c.ai && Vector3.DistanceSquared(c.v.vis.root.position, cam.globalPosition) < 150 * 150) c.v.syncVisuals();
   }
-  /** R in a race: put your car back on the track (it costs a few seconds). */
-  resetPlayer() {
-    const r = this.race; if (!r || r.phase === 'grid' || r.phase === 'lights') return;
-    const me = r.player!; if (me.finished) { if (!this.gpRace) this.startRace(); return; }
-    if (r.respawn(me, true)) { this.flash('Back on track', 1.5); this.cam.snap(this.car.root); }
-  }
   raceStep() {
     const r = this.race!; const me = r.player!;
     this.hint = me.hint;
@@ -888,6 +921,7 @@ class Game {
       this.raceEndT = r.time; this.autoOn = true;
       this.flash(`Finished P${me.pos} of 20`, 4);
     }
+    if (me.out && this.raceEndT < 0) this.raceEndT = r.time;
   }
   raceHud(dt: number) {
     const r = this.race; if (!r) return; const me = r.player!;
@@ -896,13 +930,13 @@ class Game {
     if (r.phase === 'grid' || r.phase === 'lights') { for (let i = 0; i < 5; i++) lights[i].classList.toggle('on', i < r.lightsOn); show('lights'); this.lightsT = 0; }
     else if (this.lightsT < 1) { this.lightsT += dt; for (let i = 0; i < 5; i++) lights[i].classList.remove('on'); if (this.lightsT < dt * 1.5) this.flash('Go', 1.2); if (this.lightsT >= 1) show('lights', false); }
     const lap = Math.min(r.laps, me.lapsDone + 1);
-    $('lapLbl').textContent = me.finished ? 'Finished' : `Lap ${lap} of ${r.laps}`;
+    $('lapLbl').textContent = me.out ? 'DNF' : me.finished ? 'Finished' : `Lap ${lap} of ${r.laps}`;
     $('lapTime').textContent = fmt(me.finished ? me.finishT : r.time);
     $('bestLbl').textContent = 'Best'; $('bestTime').textContent = fmt(me.bestLap);
     $('posVal').textContent = `P${me.pos}`;
     const ahead = r.cars.find(c => c.pos === me.pos - 1);
     const tm = this.cockpit.timing;
-    const racing = r.phase !== 'grid' && r.phase !== 'lights' && !me.finished;
+    const racing = r.phase !== 'grid' && r.phase !== 'lights' && !me.finished && !me.out;
     tm.lapTime = racing ? r.time - me.lapStart : me.finished ? null : 0;
     tm.deltaLabel = 'GAP TO CAR AHEAD'; tm.delta = ahead && racing ? r.gap(ahead, me) : null;
     tm.lastLap = isFinite(me.lastLap) ? me.lastLap : null; tm.bestLap = isFinite(me.bestLap) ? me.bestLap : null;
@@ -943,13 +977,13 @@ class Game {
     const sorted = r.cars.slice().sort((a, b) => a.pos - b.pos);
     const lead = sorted[0];
     const fastest = sorted.reduce((m, c) => (c.bestLap < m.bestLap ? c : m), sorted[0]);
-    $('raceResTitle').textContent = me.pos === 1 ? 'You won!' : `You finished P${me.pos}`;
+    $('raceResTitle').textContent = me.out ? 'You did not finish (DNF)' : me.pos === 1 ? 'You won!' : `You finished P${me.pos}`;
     $('raceResNote').textContent = `${r.laps} laps of ${this.T.name}. Fastest lap: ${fastest.driver.name}, ${fmt(fastest.bestLap)}.` +
-      (this.gpRace ? ` You earn ${POINTS[me.pos - 1] ?? 0} points and ${money(RACE_MONEY[me.pos - 1])}.` : '');
+      (this.gpRace ? (me.out ? ' A DNF earns no points and no prize money.' : ` You earn ${POINTS[me.pos - 1] ?? 0} points and ${money(RACE_MONEY[me.pos - 1])}.`) : '');
     show('raceAgain', !this.gpRace); show('gpNext', this.gpRace);
     let html = '';
     for (const c of sorted) {
-      const time = c === lead ? fmt(c.finishT) : c.finished ? `+${(c.finishT - lead.finishT).toFixed(3)}` : 'running';
+      const time = c.out ? 'DNF' : c === lead ? fmt(c.finishT) : c.finished ? `+${(c.finishT - lead.finishT).toFixed(3)}` : 'running';
       html += `<tr class="${c === me ? 'me' : ''}"><td class="n">${c.pos}</td><td><span class="bar" style="background:${TEAMS[c.driver.team].secondary}"></span>${c.driver.name}</td><td>${TEAMS[c.driver.team].name}</td><td class="n">${time}</td><td class="n">${fmt(c.bestLap)}</td></tr>`;
     }
     $('raceTable').innerHTML = html;
@@ -996,6 +1030,14 @@ class Game {
     $('gpRound').textContent = `Round ${g.round + 1} of ${g.calendar.length}`;
     $('gpCountry').textContent = circuitName(next.circuit);
     $('gpWeather').textContent = WEATHER_NAME[w]; $('gpWeather').className = 'wx ' + w;
+    // the next round is drawn as its race poster: the host country's colour and the circuit as one thick line
+    const [bg, ink] = roundColour(next.circuit);
+    const gpEl = $('gp'); gpEl.style.setProperty('--round', bg); gpEl.style.setProperty('--round-ink', ink);
+    const ol = circuitOutline(next.circuit);
+    $('gpMapPath').setAttribute('d', ol ? ol.d : '');
+    $('gpMapStart').setAttribute('cx', String(ol ? ol.sx : -10)); $('gpMapStart').setAttribute('cy', String(ol ? ol.sy : -10));
+    const info = CIRCUITS.find(c => c.id === next.circuit);
+    $('gpMeta').textContent = `2 laps, ${info ? (info.length / 1000).toFixed(2) : '?'} km`;
     $('gpMoney').textContent = money(g.money);
     const tb = $('gpTyres'); tb.innerHTML = '';
     for (const t of TYRES) {
@@ -1021,10 +1063,13 @@ class Game {
       html += `<tr class="${d === 0 ? 'me' : ''}"><td class="n">${k + 1}</td><td><span class="bar" style="background:${TEAMS[DRIVERS[d].team].secondary}"></span>${DRIVERS[d].name}</td><td class="n">${g.points[d]}</td></tr>`;
     });
     $('gpStand').innerHTML = html;
+    // the season as a strip of 20 small posters, in race order
     html = '';
     g.calendar.forEach((c, k) => {
-      const res = g.results[k];
-      html += `<tr class="${k === g.round ? 'next' : ''}"><td class="n">${k + 1}</td><td>${circuitName(c.circuit)}</td><td><span class="wx ${c.weather}">${WEATHER_NAME[c.weather]}</span></td><td class="n">${res ? `P${res.myPos} <span class="ty">${tyre(res.tyre).short}</span>` : ''}</td></tr>`;
+      const res = g.results[k]; const [cb, ci] = roundColour(c.circuit); const nm = circuitName(c.circuit);
+      const tip = `Round ${k + 1}, ${nm}, ${WEATHER_NAME[c.weather].toLowerCase()}${res ? `, you were P${res.myPos} on ${tyre(res.tyre).name.toLowerCase()}` : ''}`;
+      html += `<div class="cal ${c.weather}${k === g.round ? ' next' : ''}${res ? ' done' : ''}" style="--c:${cb};--ci:${ci}" title="${tip}" aria-label="${tip}">` +
+        `<span class="k">${k + 1}</span>${outlineSvg(c.circuit, 'mini')}<span class="r">${res ? `P${res.myPos}` : countryCode(c.circuit)}</span></div>`;
     });
     $('gpCal').innerHTML = html;
     $('gpLoadNote').textContent = next.circuit !== this.T.id ? `${circuitName(next.circuit)} loads when you start.` : '';
@@ -1049,13 +1094,14 @@ class Game {
     if (!r || !g || !g.pick || this.gpDone) { this.openGP(); return; }
     this.gpDone = true;
     const order = r.cars.slice().sort((a, b) => a.pos - b.pos).map(c => c.idx);
-    order.forEach((d, k) => { g.points[d] += POINTS[k] ?? 0; });
+    const isOut = (d: number) => !!r.cars.find(c => c.idx === d)?.out;
+    order.forEach((d, k) => { if (!isOut(d)) g.points[d] += POINTS[k] ?? 0; });
     const myPos = order.indexOf(0) + 1;
-    const earned = RACE_MONEY[myPos - 1];
+    const earned = isOut(0) ? 0 : RACE_MONEY[myPos - 1];
     g.money += earned;
     g.tyres[g.pick.tyre] = Math.max(0, g.tyres[g.pick.tyre] - 1);
     if (this.repairUsed) g.repairs = Math.max(0, g.repairs - 1);
-    g.results.push({ order, myPos, tyre: g.pick.tyre, points: POINTS[myPos - 1] ?? 0, money: earned });
+    g.results.push({ order, myPos, tyre: g.pick.tyre, points: isOut(0) ? 0 : POINTS[myPos - 1] ?? 0, money: earned });
     g.round++; g.pick = null;
     saveGP(g);
     this.gpRace = false;

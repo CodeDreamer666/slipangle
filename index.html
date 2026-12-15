@@ -2,10 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Slipangle" />
+<meta name="theme-color" content="#14213d" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/icon-192.png" />
 <meta name="claude:search" content="Slipangle is a light browser open-wheel racing game. Race a 20-round Grand Prix on real circuit layouts named by country, with tyre choices, weather, prize money and car upgrades, or drive timed laps, single races and a crash test." />
 <title>Slipangle — Open-Wheel Racing</title>
-<link rel="icon" href="data:," />
+<link rel="icon" href="/icon-192.png" />
 <link rel="stylesheet" href="./src/style.css" />
 </head>
 <body>
@@ -34,8 +41,16 @@
       <div id="gBox"><span class="lbl">G-force</span> <span class="num" id="gval">0.0</span></div>
     </div>
   </div>
-  <div id="keysHint">W and S to drive and brake, A and D to steer. E for boost, Q to look back, C for camera, R to restart, Esc for the menu and all controls.</div>
+  <div id="keysHint">W and S to drive and brake, A and D to steer. B to look back, C for camera, Esc for the menu and all controls.</div>
+  <!-- on-screen controls for phones and tablets -->
+  <div id="touch">
+    <div id="tSteer"><span class="tl"><svg viewBox="0 0 40 40" aria-hidden="true"><polygon points="28,6 28,34 8,20"/></svg></span><span class="tr"><svg viewBox="0 0 40 40" aria-hidden="true"><polygon points="12,6 12,34 32,20"/></svg></span></div>
+    <button id="tBrake" class="tbtn">Brake</button>
+    <button id="tGas" class="tbtn">Gas</button>
+    <div id="tTop"><button id="tPause" class="tbtn small">Pause</button></div>
+  </div>
 </div>
+<div id="rotate"><div><p>Turn your phone sideways to drive.</p><p class="sub">If the screen doesn't turn, switch off rotation lock first.</p></div></div>
 
 <!-- Crash test HUD -->
 <div id="crashPanel" class="panel hidden">
@@ -68,7 +83,7 @@
   <div class="lbl" id="lapResTitle">Lap complete</div>
   <div class="big mono" id="lapResTime">0:00.000</div>
   <div id="lapResNote"></div>
-  <div class="hint">Keep driving for another lap, or press <span class="key">R</span> to restart.</div>
+  <div class="hint">Keep driving for another lap, or choose Restart in the menu.</div>
 </div>
 
 <div id="raceResult" class="panel wide hidden">
@@ -95,6 +110,7 @@
       </div>
     </div>
     <div id="bestLine"></div>
+    <p id="iosTip" class="hidden">For full screen on iPhone: tap Share, then Add to Home Screen, and open Slipangle from there.</p>
   </div>
   <div id="loading"><div id="loadBar"><div id="loadFill"></div></div><div id="loadTxt">Loading…</div></div>
 </div>
@@ -106,6 +122,10 @@
     <button data-q="auto">Auto</button><button data-q="low">Low</button><button data-q="medium">Medium</button><button data-q="high">High</button>
   </div>
   <div class="note" id="qNote"></div>
+  <div class="field">View</div>
+  <div class="seg" id="camSeg">
+    <button data-c="cockpit">Cockpit</button><button data-c="chase">Chase</button><button data-c="far">Far chase</button><button data-c="tcam">T-cam</button>
+  </div>
   <label class="toggle"><input type="checkbox" id="optShake" /> Camera shake</label>
   <label class="toggle"><input type="checkbox" id="optHead" /> Head movement in cockpit view</label>
   <label class="toggle"><input type="checkbox" id="optSound" /> Sound</label>
@@ -120,27 +140,32 @@
   <button class="btn ghost" id="circClose">Close</button>
 </div>
 
-<!-- Grand Prix: the next race on the left, the season on the right -->
+<!-- Grand Prix: the next race as a poster on the left, the season on the right -->
 <div id="gp" class="panel hidden gp">
-  <div class="gphead"><h2>Grand Prix</h2><span class="lbl" id="gpRound">Round 1 of 20</span></div>
   <div class="gpgrid">
     <section class="gpnext">
-      <div class="nextplate"><span class="country" id="gpCountry">Australia</span><span class="wx" id="gpWeather">Dry</span><span class="lbl">2 laps</span></div>
+      <div class="poster" id="gpPoster">
+        <span class="round" id="gpRound">Round 1 of 20</span>
+        <span class="country" id="gpCountry">Australia</span>
+        <span class="meta"><span class="wx" id="gpWeather">Dry</span> <span id="gpMeta">2 laps, 5.27 km</span></span>
+        <svg id="gpMap" viewBox="0 0 100 100" aria-hidden="true"><path id="gpMapPath" d=""/><circle id="gpMapStart" r="3.5" cx="0" cy="0"/></svg>
+      </div>
       <div class="field">Tyres for this race</div>
       <div id="gpTyres"></div>
       <div class="note" id="gpTyreNote"></div>
       <label class="toggle"><input type="checkbox" id="gpRepair" /> <span id="gpRepairLbl">Bring a repair</span></label>
       <button class="btn primary big" id="gpGo">Start race</button>
       <div class="note" id="gpLoadNote"></div>
-      <div class="gpmoney"><span class="lbl">Money</span><span class="num" id="gpMoney">$1.50M</span></div>
-      <div class="btnrow"><button class="btn" id="gpShopBtn">Upgrades</button><button class="btn ghost" id="gpBack">Menu</button></div>
-      <button class="btn ghost" id="gpNew">Start a new Grand Prix</button>
     </section>
-    <section>
+    <section class="gpside">
+      <div class="gpmoney"><span class="lbl">Money</span><span class="num" id="gpMoney">$1.50M</span></div>
+      <div class="btnrow"><button class="btn" id="gpShopBtn">Upgrades</button><button class="btn" id="gpBack">Menu</button></div>
       <div class="field">Standings</div>
       <table class="gptable" id="gpStand"></table>
-      <div class="field">Calendar</div>
-      <div class="calwrap"><table class="gptable cal" id="gpCal"></table></div>
+      <div class="field">Season</div>
+      <div class="calstrip" id="gpCal"></div>
+      <div class="note">A blue bar means rain, a grey bar means damp. Plan your wet and intermediate sets for those rounds.</div>
+      <button class="btn ghost" id="gpNew">Start a new Grand Prix</button>
     </section>
   </div>
 </div>
@@ -169,7 +194,7 @@
 <div id="pause" class="panel hidden small">
   <h2>Paused</h2>
   <button class="btn primary" id="resumeBtn">Resume</button>
-  <button class="btn" id="restartBtn">Restart <span class="key">R</span></button>
+  <button class="btn" id="restartBtn">Restart</button>
   <button class="btn ghost" id="pauseSet">Settings</button>
   <button class="btn ghost" id="quitBtn">Main menu</button>
   <div id="controls">
@@ -178,17 +203,12 @@
       <tr><th></th><th>Keyboard</th><th>Gamepad</th></tr>
       <tr><td>Throttle / brake</td><td>W / S or ↑ / ↓</td><td>RT / LT</td></tr>
       <tr><td>Steer</td><td>A / D or ← / →</td><td>Left stick</td></tr>
-      <tr><td>Overtake boost (hold)</td><td>E or Shift</td><td>RB</td></tr>
-      <tr><td>Brake bias back / forward</td><td>[ / ]</td><td>D-pad down / up</td></tr>
-      <tr><td>Pit limiter (80 km/h)</td><td>P</td><td>D-pad left</td></tr>
-      <tr><td>Neutral on / off</td><td>N</td><td>Back</td></tr>
-      <tr><td>Wheel screen page</td><td>Tab</td><td>D-pad right</td></tr>
-      <tr><td>Look back (hold)</td><td>Q or V</td><td>LB</td></tr>
+      <tr><td>Look back (hold)</td><td>B</td><td>LB</td></tr>
       <tr><td>Camera</td><td>C</td><td>B</td></tr>
-      <tr><td>Restart / back on track</td><td>R</td><td>Y</td></tr>
       <tr><td>Pause</td><td>Esc</td><td>Start</td></tr>
     </table>
-    <p>Boost uses the battery bar on the wheel; braking fills it again.</p>
+    <p>There is no reset. If the car is wrecked, loses two wheels, ends up on its side or gets stuck, you are out (DNF).</p>
+    <p class="touchOnly">On a phone or tablet: the left arrows steer, Gas and Brake are on the right, and Pause is at the top. Change the view in Settings.</p>
   </div>
 </div>
 
