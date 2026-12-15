@@ -10,6 +10,8 @@ export class Sound {
   muted = false;
   start() {
     if (this.ctx) { this.ctx.resume().catch(() => { /* audio blocked */ }); return; }
+    // iPhone: play as game sound, so the ring/silent switch doesn't mute it (Safari 17 and later)
+    try { const as = (navigator as any).audioSession; if (as) as.type = 'playback'; } catch { /* older browser */ }
     try { this.ctx = new AudioContext(); } catch { return; }
     const c = this.ctx;
     // loud enough at normal device volume: a high master gain into a compressor/limiter, so crashes don't clip

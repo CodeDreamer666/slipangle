@@ -289,3 +289,71 @@ svg.mini circle { display: none; }
   #shift.limit i { animation: none; }
   #keysHint { transition: none; }
 }
+
+/* ---------------- phones and tablets: on-screen controls ----------------
+   Shown only on touch screens. Left thumb steers, right thumb has gas and brake, the way phone racing games
+   lay it out. Plain navy and white plates, like the rest of the programme; a pressed button turns white. */
+#touch, #rotate, .touchOnly { display: none; }
+body.touch #touch { display: block; }
+body.touch .touchOnly { display: block; }
+body.touch #controls table, body.touch #keysHint, body.touch .key { display: none; }
+body.touch, body.touch .btn { -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+html, body { touch-action: manipulation; overscroll-behavior: none; }
+#touch { position: absolute; inset: 0; pointer-events: none;
+  --pad-l: max(14px, env(safe-area-inset-left)); --pad-r: max(14px, env(safe-area-inset-right)); --pad-b: max(14px, env(safe-area-inset-bottom)); }
+#touch > *, #tTop > * { pointer-events: auto; touch-action: none; }
+.tbtn { position: absolute; display: grid; place-items: center; border: 2px solid rgba(255, 255, 255, 0.55); border-radius: 10px;
+  background: rgba(20, 33, 61, 0.55); color: #fff; font-family: var(--sign); font-stretch: condensed; font-size: 20px; font-weight: 800; font-style: italic;
+  user-select: none; -webkit-user-select: none; cursor: pointer; padding: 0; }
+.tbtn.on, #tSteer.left .tl, #tSteer.right .tr { background: rgba(251, 252, 253, 0.92); color: var(--ink); border-color: #fff; }
+.tbtn.small { font-size: 15px; border-radius: 8px; }
+#tSteer { position: absolute; left: var(--pad-l); bottom: var(--pad-b); width: min(260px, 34vw); height: min(120px, 30vh); display: flex; gap: 12px; }
+#tSteer span { flex: 1; display: grid; place-items: center; border: 2px solid rgba(255, 255, 255, 0.55); border-radius: 10px; background: rgba(20, 33, 61, 0.55); }
+#tSteer svg { width: 42%; height: 42%; fill: currentColor; color: #fff; }
+#tSteer.left .tl svg, #tSteer.right .tr svg { color: var(--ink); }
+#tGas { right: var(--pad-r); bottom: var(--pad-b); width: min(116px, 16vw); height: min(150px, 40vh); font-size: 24px; }
+#tBrake { right: calc(var(--pad-r) + min(116px, 16vw) + 12px); bottom: var(--pad-b); width: min(104px, 14vw); height: min(104px, 28vh); }
+#tBoost { right: var(--pad-r); bottom: calc(var(--pad-b) + min(150px, 40vh) + 10px); width: min(116px, 16vw); height: 46px; }
+#tBack { left: var(--pad-l); bottom: calc(var(--pad-b) + min(120px, 30vh) + 10px); width: min(124px, 17vw); height: 46px; }
+#tTop { position: absolute; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); display: flex; gap: 10px; pointer-events: none; }
+#tTop .tbtn { position: static; width: 92px; height: 40px; }
+
+/* on a touch screen the dash sits at the bottom middle, between the thumbs */
+body.touch #hud-bottom { right: auto; left: 50%; transform: translateX(-50%); bottom: max(10px, env(safe-area-inset-bottom)); align-items: center; }
+body.touch #dash { width: min(228px, 26vw); padding: 6px 8px; }
+body.touch #gBox { display: none; }
+body.touch #msg { top: 60px; }
+body.touch #pitboard { left: var(--pad-l, 12px); }
+
+/* a phone held upright: ask to turn it while driving */
+body.touch #hud:not(.hidden) ~ #rotate { display: none; }
+@media (orientation: portrait) {
+  body.touch #hud:not(.hidden) ~ #rotate { display: grid; position: fixed; inset: 0; z-index: 40; place-items: center; background: var(--ink); color: var(--on-ink); }
+  #rotate p { margin: 0 24px; font-family: var(--sign); font-stretch: condensed; font-size: 30px; font-weight: 800; font-style: italic; text-align: center; }
+}
+
+/* a phone on its side is short: shrink the timing cards and the map, and drop the timing tower */
+@media (max-height: 500px) {
+  #pitboard, #tower { width: 150px; left: max(10px, env(safe-area-inset-left)); }
+  #pitboard { top: 8px; }
+  #pitboard .plate { padding: 4px 10px 5px; }
+  #pitboard .val { font-size: 22px; }
+  #posBox .val { font-size: 30px; }
+  #pitboard .aside { font-size: 13px; }
+  #tower { display: none !important; }
+  #minimap { width: 84px; height: 84px; top: 8px; right: max(10px, env(safe-area-inset-right)); }
+  #dash { width: 200px; }
+  #speed { font-size: 40px; }
+  #gear { font-size: 34px; }
+  #gearBox { width: 44px; }
+  #shift i { height: 6px; }
+  #lights { top: 22%; }
+  #lights i { width: 22px; height: 22px; }
+  #menuBoard { top: 2vh; bottom: 2vh; padding: 14px 16px 10px; }
+  #logo { font-size: 44px; }
+  #menuBtns { padding-top: 12px; }
+  .btn.big { font-size: 21px; padding: 8px 12px; }
+  .btn .sub { font-size: 12px; }
+  .panel { max-height: 96vh; padding: 14px 16px 12px; }
+  .panel h2 { font-size: 28px; }
+}

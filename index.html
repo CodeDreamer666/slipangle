@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="claude:search" content="Slipangle is a light browser open-wheel racing game. Race a 20-round Grand Prix on real circuit layouts named by country, with tyre choices, weather, prize money and car upgrades, or drive timed laps, single races and a crash test." />
 <title>Slipangle — Open-Wheel Racing</title>
 <link rel="icon" href="data:," />
@@ -35,7 +37,17 @@
     </div>
   </div>
   <div id="keysHint">W and S to drive and brake, A and D to steer. E for boost, B to look back, C for camera, R to restart, Esc for the menu and all controls.</div>
+  <!-- on-screen controls for phones and tablets -->
+  <div id="touch">
+    <div id="tSteer"><span class="tl"><svg viewBox="0 0 40 40" aria-hidden="true"><polygon points="28,6 28,34 8,20"/></svg></span><span class="tr"><svg viewBox="0 0 40 40" aria-hidden="true"><polygon points="12,6 12,34 32,20"/></svg></span></div>
+    <button id="tBrake" class="tbtn">Brake</button>
+    <button id="tGas" class="tbtn">Gas</button>
+    <button id="tBoost" class="tbtn small">Boost</button>
+    <button id="tBack" class="tbtn small">Look back</button>
+    <div id="tTop"><button id="tCam" class="tbtn small">Camera</button><button id="tReset" class="tbtn small">Reset</button><button id="tPause" class="tbtn small">Pause</button></div>
+  </div>
 </div>
+<div id="rotate"><p>Turn your phone sideways to drive.</p></div>
 
 <!-- Crash test HUD -->
 <div id="crashPanel" class="panel hidden">
@@ -190,6 +202,7 @@
       <tr><td>Pause</td><td>Esc</td><td>Start</td></tr>
     </table>
     <p>Boost uses the battery bar on the wheel; braking fills it again.</p>
+    <p class="touchOnly">On a phone or tablet: the left arrows steer, Gas and Brake are on the right, hold Boost or Look back, and tap Camera, Reset (back on track) or Pause at the top.</p>
   </div>
 </div>
 

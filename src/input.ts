@@ -3,6 +3,8 @@ export interface InputState { throttle: number; brake: number; steer: number; }
 
 export class Input {
   private keys = new Set<string>();
+  /** Keys held through the on-screen touch buttons, kept apart so a lost keyup can't get stuck. */
+  private touchKeys = new Set<string>();
   private kbSteer = 0;
   state: InputState = { throttle: 0, brake: 0, steer: 0 };
   usingPad = false;
@@ -23,7 +25,13 @@ export class Input {
     addEventListener('blur', () => this.keys.clear());
   }
 
-  private k(...codes: string[]) { return codes.some(c => this.keys.has(c)); }
+  private k(...codes: string[]) { return codes.some(c => this.keys.has(c) || this.touchKeys.has(c)); }
+
+  /** An on-screen button went down or up: it acts like holding that key. */
+  touch(code: string, down: boolean) {
+    if (down) { if (!this.touchKeys.has(code)) this.onPress?.(code); this.touchKeys.add(code); this.usingPad = false; }
+    else this.touchKeys.delete(code);
+  }
 
   update(dt: number, speedKmh: number) {
     let thr = this.k('KeyW', 'ArrowUp') ? 1 : 0;

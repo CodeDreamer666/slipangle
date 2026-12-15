@@ -15,6 +15,7 @@ import { Race, RacingLine, RaceCar } from './race';
 import { DRIVERS, TEAMS } from './teams';
 import { Vehicle, Inputs } from './vehicle';
 import { Input } from './input';
+import { setupTouch, goFullscreen } from './touch';
 import { ChaseCam } from './camera';
 import { Cockpit } from './cockpit';
 import { PoseLerp } from './interp';
@@ -712,6 +713,15 @@ class Game {
       else if (code === 'KeyC') this.cycleCam();
       else if (code === 'Enter' && (mode === 'crashSetup')) this.launch();
     };
+    setupTouch(this.input);
+    // on a phone, starting to drive goes full screen and sideways where the browser allows it
+    for (const id of ['gpGo', 'raceBtn', 'ttBtn', 'ctBtn', 'raceAgain', 'gpNext', 'launchBtn', 'resumeBtn', 'restartBtn']) {
+      $(id).addEventListener('click', () => { if (document.body.classList.contains('touch')) goFullscreen(); });
+    }
+    // turning a phone upright while driving pauses the game
+    matchMedia('(orientation: portrait)').addEventListener('change', e => {
+      if (e.matches && document.body.classList.contains('touch') && !paused && (mode === 'tt' || mode === 'race')) this.togglePause();
+    });
   }
   cycleCam() {
     const order: ('cockpit' | 'chase' | 'far' | 'tcam' | 'tv')[] = mode === 'tt' || mode === 'race' ? ['cockpit', 'chase', 'far', 'tcam'] : ['tv', 'cockpit', 'chase', 'far', 'tcam'];
