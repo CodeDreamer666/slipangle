@@ -1,5 +1,5 @@
 // Open-wheel car physics: Havok rigid body chassis + raycast suspension + simplified Pacejka tyres,
-// aero downforce/drag, 1000 hp engine with 8-speed gearbox, driving aids, and part detachment on impact.
+// aero downforce/drag, 1000 hp engine with 8-speed gearbox (top speed 360 km/h), driving aids, and part detachment on impact.
 import {
   Scene, Vector3, Quaternion, Matrix, PhysicsBody, PhysicsMotionType, PhysicsShapeBox, PhysicsShapeContainer,
   PhysicsShapeCylinder, PhysicsRaycastResult, PhysicsEngine, TransformNode, Mesh, IPhysicsCollisionEvent, PhysicsShape,
@@ -15,9 +15,13 @@ export interface Aids { steering: boolean; abs: boolean; tc: boolean; }
 const RHO = 1.225;
 const MASS = 800;
 const P_MAX = 746000;           // 1000 hp
-const RATIOS = [14.5, 11.3, 9.3, 8.0, 6.95, 6.1, 5.45, 4.88];
+// Gears spaced like a real F1 car's: each gear tops out at about 95, 130, 162, 194, 228, 265 and 305 km/h, and 8th
+// runs into the rev limiter at 360 km/h, which is the car's top speed.
+const RATIOS = [17.2, 12.58, 10.1, 8.43, 7.17, 6.17, 5.36, 4.56];
+/** Shift up when the engine passes UPSHIFT_RPM; drop a gear once the gear below would run under DOWNSHIFT_RPM. */
+const UPSHIFT_RPM = 11900, DOWNSHIFT_RPM = 11600;
 const REV_LIMIT = 12400;
-const CLA = 4.6, CDA = 1.30, FRONT_AERO = 0.44;
+const CLA = 4.6, CDA = 0.92, FRONT_AERO = 0.44;  // low enough drag to reach 360 km/h
 /** Default brake bias, the share of braking on the front axle. */
 export const BIAS_DEF = 0.58;
 /** Overtake boost: extra power from the battery, and how many seconds a full battery lasts. */
@@ -32,13 +36,15 @@ const MU0 = 1.75, ALPHA_P = 0.095, KAPPA_P = 0.10;
 const REAR_MU = 1.08, ALPHA_PR = 0.085;
 const MF_B = 1.10, MF_C = 1.85, MF_E = 0.15;
 const L_REST = 0.12;
-const SURF_MU: Record<Surface, number> = { road: 1, kerb: 0.94, grass: 0.58, gravel: 0.42 };
+const SURF_MU: Record<Surface, number> = { road: 1, kerb: 1, grass: 0.58, gravel: 0.42, runoff: 0.92 };
+// The player's arcade car: off the road it still grips evenly front and rear, so it slows down but never spins.
+const ARCADE_MU: Record<Surface, number> = { road: 1, kerb: 1, grass: 0.8, gravel: 0.7, runoff: 0.95 };
 // Extra rolling drag per wheel off the road, in newtons: a fixed part plus a part that grows with speed, up to a cap.
 // Gravel slows a fast car hard (about 1 g) but still lets a car crawl out under power, at up to about 35 km/h, like
 // real F1 gravel traps. (A fixed 1700 N per wheel used to be more than the rear tyres could push on gravel, so a car
 // that stopped in a trap could never drive out.)
 const SURF_DRAG: Record<Surface, [number, number, number]> = {
-  road: [0, 0, 0], kerb: [0, 0, 0], grass: [250, 0, 250], gravel: [140, 62, 1800],
+  road: [0, 0, 0], kerb: [0, 0, 0], grass: [250, 0, 250], gravel: [140, 62, 1800], runoff: [60, 4, 260],
 };
 
 function mf(s: number) { const bs = MF_B * s; return Math.sin(MF_C * Math.atan(bs - MF_E * (bs - Math.atan(bs)))); }
@@ -72,6 +78,14 @@ export class Vehicle {
   gLong = 0; gLat = 0; gNow = 0;
   aeroF = 1; aeroR = 1; dragMul = 1; airTime = 0;
   tow = 1;   // drag share left when running in another car's slipstream (set by the race each step)
+  /** Arcade driving (the player): the car goes where it is pointed; wheel lock, wheelspin and slides are handled for
+   *  you, and a small mistake never spins the car. */
+  arcade = false;
+  /** Tyre grip for this compound in this weather (1 = medium tyre on a dry track). */
+  gripMul = 1;
+  /** Upgrades: engine power, brake force, downforce, drag, and how much drive is lost during a gear change. */
+  powerMul = 1; brakeMul = 1; downMul = 1; dragUp = 1; shiftDip = 0.7;
+  private rDes = 0;
   // --- the steering wheel's controls (player car) ---
   /** Front share of the braking force, like the BB dial on a real wheel (0.52 to 0.66). */
   brakeBias = BIAS_DEF;
@@ -178,12 +192,15 @@ export class Vehicle {
     this.body.setLinearDamping(0.0); this.body.setAngularDamping(0.03);
   }
 
-  reset(pos: Vector3, heading: number, speed = 0) {
-    for (const l of this.looseBodies) l.body?.dispose();
-    this.looseBodies = [];
-    this.restoreParts();
-    this.detached.clear();
-    this.aeroF = this.aeroR = this.dragMul = 1; this.airTime = 0;
+  reset(pos: Vector3, heading: number, speed = 0, keepDamage = false) {
+    if (!keepDamage) {
+      for (const l of this.looseBodies) l.body?.dispose();
+      this.looseBodies = [];
+      this.restoreParts();
+      this.detached.clear();
+      this.aeroF = this.aeroR = this.dragMul = 1;
+    }
+    this.airTime = 0;
     const root = this.vis.root;
     root.position.copyFrom(pos);
     root.rotationQuaternion = Quaternion.FromEulerAngles(0, heading, 0);
@@ -195,13 +212,24 @@ export class Vehicle {
     const fwd = new Vector3(Math.sin(heading), 0, Math.cos(heading));
     this.body.setLinearVelocity(fwd.scale(speed));
     this.body.setAngularVelocity(Vector3.Zero());
-    for (const w of this.wheels) { w.omega = speed / w.R; w.attached = true; w.comp = 0.016; w.brakeScale = 1; }
+    for (const w of this.wheels) { w.omega = speed / w.R; if (!keepDamage) w.attached = true; w.comp = 0.016; w.brakeScale = 1; }
     this.gear = speed > 0 ? this.gearFor(speed) : 1; this.reverse = false; this.steer = 0;
     this.ers = 1; this.boost = this.boostOn = false; this.pitLimiter = false; this.neutral = false;
     this.tyreT = [70, 70, 70, 70];
     this.velHist = [];
     this.lastImpactT = -1;
     this.scene.onAfterPhysicsObservable.addOnce(() => { this.body.disablePreStep = true; });
+  }
+
+  /** A repair while driving: every broken part goes back on at once and the car keeps its speed and place. */
+  repairInPlace() {
+    for (const l of this.looseBodies) l.body?.dispose();
+    this.looseBodies = [];
+    this.restoreParts();
+    this.detached.clear();
+    this.aeroF = this.aeroR = this.dragMul = 1;
+    this.rebuildShape();
+    for (const w of this.wheels) { if (!w.attached) { w.attached = true; w.omega = this.fwdSpeed / w.R; w.comp = 0.016; } w.brakeScale = 1; }
   }
 
   /** Put every part back on the car with its original local transform. */
@@ -255,6 +283,7 @@ export class Vehicle {
     const vAbs = Math.max(0, this.fwdSpeed);
     const maxSteer = 0.34 / (1 + vAbs * 0.045) + 0.035;
     let target = inp.steer * maxSteer;
+    if (this.arcade) { this.aids.steering = true; this.aids.abs = true; this.aids.tc = true; }
     if (this.aids.steering) {
       // Steering help works like a driver's hands: the key asks for a turn rate, and the wheel is set to get it.
       // Feed-forward gives the turn at once; feedback on the real yaw rate catches the rear before it steps out,
@@ -264,7 +293,8 @@ export class Vehicle {
       const L = CAR.frontZ - CAR.rearZ;
       const vC = Math.max(4, vAbs);
       const aMax = 1.05 * MU0 * (9.81 + 0.6 * vAbs * vAbs * CLA / MASS) * (brake > 0.3 ? 0.9 : 1);
-      const rDes = inp.steer * Math.min(maxSteer * vC / L, aMax / vC);
+      const rDes = inp.steer * Math.min(maxSteer * vC / L, aMax * this.gripMul / vC);
+      this.rDes = rDes;
       const blend = Math.min(1, Math.max(0, (vAbs - 6) / 8)); // full effect above about 50 km/h
       const ff = rDes * L / vC;
       const fb = 0.15 * (rDes - yawRate);
@@ -289,21 +319,26 @@ export class Vehicle {
     this.shiftTimer = Math.max(0, this.shiftTimer - dt);
     if (!this.reverse && this.shiftTimer <= 0) {
       const spinning = Math.abs(rearOmega) * CAR.wheelR > Math.abs(this.speed) * 1.25 + 3;
-      if (this.rpm > 12050 && this.gear < 8 && !spinning) { this.gear++; this.shiftTimer = 0.03; }
-      // downshift on road speed, not wheel speed: a wheel that locks for a moment under braking used to drop the
-      // gearbox straight to 1st, and the engine braking from 1st at speed then locked the rear wheels again
-      else if (this.gear > 1 && Math.max(Math.abs(rearOmega), Math.abs(this.fwdSpeed) / CAR.wheelR) * RATIOS[this.gear - 1] * 60 / (2 * Math.PI) < 7400 && !clutchSlip) { this.gear--; this.shiftTimer = 0.05; }
+      // gears go on road speed, so wheelspin and a wheel locking for a moment under braking do not move the gearbox
+      // (it only shifts up early if the engine is about to hit the limiter). Lifting off or braking, it drops a gear
+      // as soon as the gear below fits, so the gear always matches the speed; the old rule waited until the engine
+      // fell to 7400 rpm, which left the car in 7th or 8th at 220 km/h after braking. On the throttle it waits a
+      // little longer, so it never shifts up and down in turn.
+      const roadRpm = (g: number) => Math.abs(this.fwdSpeed) / CAR.wheelR * RATIOS[g - 1] * 60 / (2 * Math.PI);
+      if ((roadRpm(this.gear) > UPSHIFT_RPM || this.rpm > REV_LIMIT - 100) && this.gear < 8 && !spinning) { this.gear++; this.shiftTimer = 0.03; }
+      else if (this.gear > 1 && roadRpm(this.gear - 1) < (throttle > 0.3 ? DOWNSHIFT_RPM - 1000 : DOWNSHIFT_RPM) && !clutchSlip) { this.gear--; this.shiftTimer = 0.05; }
     }
     // overtake boost: extra power while the battery lasts; braking (and a little lifting off) charges it back up
     this.boostOn = this.boost && this.ers > 0 && throttle > 0.3 && !this.reverse && !this.neutral && this.fwdSpeed > 3;
     if (this.boostOn) this.ers = Math.max(0, this.ers - dt / ERS_SECS);
     else if (brake > 0.05 && this.fwdSpeed > 8) this.ers = Math.min(1, this.ers + dt * brake / 14);
     else if (throttle < 0.05 && this.fwdSpeed > 20) this.ers = Math.min(1, this.ers + dt / 90);
-    let tEng = Math.min(this.boostOn ? 760 : 640, (P_MAX + (this.boostOn ? ERS_KW * 1000 : 0)) / Math.max(engOmega, 400));
-    if (this.rpm > REV_LIMIT) tEng = 0;
+    let tEng = this.powerMul * Math.min(this.boostOn ? 760 : 640, (P_MAX + (this.boostOn ? ERS_KW * 1000 : 0)) / Math.max(engOmega, 400));
+    // the rev limiter: power fades out over the last 200 rpm, so 8th gear holds the car at 360 km/h
+    tEng *= Math.max(0, Math.min(1, (REV_LIMIT - this.rpm) / 200));
     let driveT = tEng * throttle * ratio * 0.93;
     // F1 gearboxes shift without a break in drive; a short, small dip in torque is all you feel
-    if (this.shiftTimer > 0) driveT *= 0.7;
+    if (this.shiftTimer > 0) driveT *= this.shiftDip;
     if (throttle < 0.05 && !clutchSlip) driveT = -0.08 * 640 * ratio * Math.min(1, this.rpm / 9000);
     if (this.reverse) driveT = -Math.abs(driveT) * (throttle > 0.05 ? 1 : 0) * 0.22;
     if (this.neutral && !this.reverse) {
@@ -323,13 +358,13 @@ export class Vehicle {
     // downforce needs the car upright and near the ground; a tumbling or flying car gets almost none
     const upright = Math.max(0, up.y);
     const aeroScale = upright * upright * (this.airTime > 0.08 ? 0.12 : 1);
-    const dfF = q * CLA * FRONT_AERO * this.aeroF * aeroScale, dfR = q * CLA * (1 - FRONT_AERO) * this.aeroR * aeroScale;
+    const dfF = q * CLA * this.downMul * FRONT_AERO * this.aeroF * aeroScale, dfR = q * CLA * this.downMul * (1 - FRONT_AERO) * this.aeroR * aeroScale;
     const pF = Vector3.TransformCoordinates(new Vector3(0, 0.3, CAR.frontZ), M);
     const pR = Vector3.TransformCoordinates(new Vector3(0, 0.3, CAR.rearZ), M);
     body.applyImpulse(up.scale(-dfF * dt), pF);
     body.applyImpulse(up.scale(-dfR * dt), pR);
     const sp = this.speed;
-    if (sp > 0.1) body.applyImpulse(v.scale(-0.5 * RHO * CDA * this.dragMul * this.tow * sp * dt), com);
+    if (sp > 0.1) body.applyImpulse(v.scale(-0.5 * RHO * CDA * this.dragMul * this.dragUp * this.tow * sp * dt), com);
 
     // ---------------- wheels ----------------
     this.absActive = false;
@@ -347,7 +382,7 @@ export class Vehicle {
       const qy = this.track.query(this.ray.hitPointWorld.x, this.ray.hitPointWorld.z, wh.hint);
       wh.hint = qy.i; wh.surface = qy.surface;
       let bump = 0;
-      if (qy.surface === 'kerb') { wh.kerbPhase += Math.abs(this.fwdSpeed) * dt; bump = 0.035 + 0.012 * Math.sin(wh.kerbPhase * Math.PI * 2 / 1.0); }
+      if (qy.surface === 'kerb') { wh.kerbPhase += Math.abs(this.fwdSpeed) * dt; bump = 0.016 + 0.006 * Math.sin(wh.kerbPhase * Math.PI * 2 / 1.0); }  // a small rumble, never a launch
       else if (qy.surface === 'gravel') bump = 0.004 * Math.sin(this.time * 90 + wh.hard.x * 10);
       else if (qy.surface === 'grass') bump = 0.006 * Math.sin(this.time * 31 + wh.hard.z * 7);
       wh.comp = Math.max(0, rayLen - hitDist + bump);
@@ -376,10 +411,10 @@ export class Vehicle {
       const tanA = vLat / denom;
       wh.slipA = Math.atan(tanA);
       let mu = MU0 * (1 - 0.10 * (Fz / 3000 - 1));
-      mu = Math.max(1.15, Math.min(1.95, mu)) * SURF_MU[wh.surface] * (wh.front ? 1 : REAR_MU);
+      mu = Math.max(1.15, Math.min(1.95, mu)) * (this.arcade ? ARCADE_MU : SURF_MU)[wh.surface] * (wh.front ? 1 : REAR_MU) * this.gripMul;
       const aP = wh.front ? ALPHA_P : ALPHA_PR;
       // brakes
-      const bMax = BRAKE_T * (wh.front ? this.brakeBias : 1 - this.brakeBias);
+      const bMax = BRAKE_T * this.brakeMul * (wh.front ? this.brakeBias : 1 - this.brakeBias);
       let bT = brake * bMax;
       // ABS works inside the fast wheel loop below (about 1200 times a second). It holds each wheel's braking slip
       // just under the tyre's peak, and lower when the tyre is also needed for cornering, so the car still turns
@@ -433,6 +468,17 @@ export class Vehicle {
       const F = wf.scale(Fx - roll).add(wr.scale(Fy)).add(n.scale(Fz));
       body.applyImpulse(F.scale(dt), cp);
       wh.angle += wh.omega * dt;
+    }
+    // Arcade stability: the car may slide a little, but never more than a few degrees and never into a spin. Any
+    // sideways speed past that is scrubbed off, and any turn rate past what the driver asks for is taken away.
+    if (this.arcade && anyContact && vAbs > 7 && !this.reverse) {
+      const v2 = body.getLinearVelocity(), w2 = body.getAngularVelocity();   // after this step's tyre forces
+      const vr = Vector3.Dot(v2, right), yawRate = Vector3.Dot(w2, up);
+      const k = Math.min(1, dt * 7);
+      const bMax = Math.tan(0.07) * vAbs;
+      if (Math.abs(vr) > bMax) body.setLinearVelocity(v2.subtract(right.scale((vr - Math.sign(vr) * bMax) * k)));
+      const lim = Math.abs(this.rDes) * 1.12 + 0.06;
+      if (Math.abs(yawRate) > lim) body.setAngularVelocity(w2.subtract(up.scale((yawRate - Math.sign(yawRate) * lim) * k)));
     }
     // Floor contact. The plank and its titanium skid blocks only touch the road when the car is squashed down by
     // downforce at high speed and meets a bump or a crest, or bottoms out over a kerb at speed. A small, made-up

@@ -165,6 +165,13 @@ export class AIDriver {
     this.prof = line.profile(this.mu, this.brakeMu);
     this.brk = line.profile(this.mu, this.brakeMu, false);
   }
+  /** Tyre and weather grip for this race (1 = medium tyre, dry): the driver uses the same share of the grip there is. */
+  setGrip(g: number) {
+    if (g === 1) return;
+    this.mu *= g; this.brakeMu *= g;
+    this.prof = this.line.profile(this.mu, this.brakeMu);
+    this.brk = this.line.profile(this.mu, this.brakeMu, false);
+  }
 
   profAt(d: number, prof = this.prof): number {
     const T = this.line.T; const s = T.sample(d); const j = (s.i + 1) % T.n; const L = T.length;
@@ -395,6 +402,8 @@ export class Race {
   leaderDone = false;
   inputs: Inputs[] = [];
   onContact: ((a: RaceCar, b: RaceCar | null) => void) | null = null;
+  /** Putting a car back on the track keeps its damage (Grand Prix: only a repair fixes the car). */
+  keepDamage = false;
 
   constructor(public T: Track, public laps: number, line?: RacingLine) {
     this.line = line ?? new RacingLine(T);
@@ -535,7 +544,7 @@ export class Race {
     }
     if (Number.isNaN(dR)) return false;
     const s = this.T.sample(dR); const lat = this.line.latAt(dR);
-    c.v.reset(new Vector3(s.x - s.tz * lat, 0.03, s.z + s.tx * lat), Math.atan2(s.tx, s.tz), 12);
+    c.v.reset(new Vector3(s.x - s.tz * lat, 0.03, s.z + s.tx * lat), Math.atan2(s.tx, s.tz), 12, this.keepDamage && !c.ai);
     c.stuckT = 0; c.lastD = ((dR % L) + L) % L; c.prog -= wrap(c.d - c.lastD, L); c.d = c.lastD; c.hint = s.i;
     if (c.ai) { c.ai.off = 0; c.ai.offTarget = 0; c.ai.passing = null; }
     return true;

@@ -8,7 +8,7 @@ import HavokPhysics from '@babylonjs/havok';
 import havokWasmUrl from '@babylonjs/havok/lib/esm/HavokPhysics.wasm?url';
 import { loadSettings, saveSettings, detectQuality, Quality, Settings } from './settings';
 import { createEnv, Env } from './env';
-import { buildTrackData, buildTrackVisuals, Track, ROAD_HALF, KERB_W, CIRCUITS } from './track';
+import { buildTrackData, buildTrackVisuals, Track, ROAD_HALF, KERB_W, CIRCUITS, circuitName } from './track';
 import { buildCar, triangleCount, CarVisual, addCarLods, instanceCar, Livery } from './carModel';
 import { Race, RacingLine, RaceCar } from './race';
 import { DRIVERS, TEAMS } from './teams';
@@ -22,6 +22,10 @@ import { Sound } from './audio';
 import { AutoDriver } from './driver';
 import { buildProps, Obstacle, Props } from './crash';
 import { CREDITS_HTML } from './credits';
+import {
+  GPState, loadGP, saveGP, newGP, TYRES, tyre, WEATHER_NAME, POINTS, RACE_MONEY, FINAL_PRIZE, UPGRADES, upgradeEffect,
+  standings, aiTyre, money, GP_LAPS, Weather, TyreId,
+} from './grandprix';
 
 type Mode = 'menu' | 'tt' | 'race' | 'crashSetup' | 'crashRun' | 'crashDone' | 'replay';
 
@@ -58,7 +62,7 @@ async function boot() {
   setProgress(0.05, 'Starting physics…');
   const hkP = HavokPhysics({ locateFile: () => havokWasmUrl });
   const T = buildTrackData(params.get('circuit') || settings.circuit);
-  $('tag').textContent = `Open-wheel racing · ${T.name}`;
+  $('tag').textContent = `Open-wheel racing at ${T.name}`;
   $('circBtn').querySelector('.sub')!.textContent = T.name;
   const tl = (u: string, noMip = false) => new Texture(u, scene, noMip, true, Texture.TRILINEAR_SAMPLINGMODE);
   const tex = {
@@ -92,6 +96,9 @@ async function boot() {
   ready = true;
   $('loading').style.opacity = '0';
   game.enterMenu();
+  let gpGo = false; try { gpGo = sessionStorage.getItem('slipangle.gpgo') === '1'; sessionStorage.setItem('slipangle.gpgo', '0'); } catch { /* storage blocked */ }
+  if (gpGo && game.gp?.pick && game.gp.calendar[game.gp.round]?.circuit === T.id) game.startRace(true);
+  else if (gpGo) game.openGP();
   if (pendingStart) { const p = pendingStart; pendingStart = null; p(); }
   (window as any).__ready = true;
   (window as any).__game = game;
@@ -132,9 +139,16 @@ class Game {
   aiCars: { vis: CarVisual; v: Vehicle }[] = [];
   raceEndT = -1; towerT = 0; resultT = 0; lightsT = 0;
   private lastShake = 0;
+  // Grand Prix
+  gp: GPState | null = loadGP();
+  gpRace = false; gpDone = false;
+  repairArmed = false; repairUsed = false; pendingRepair = false;
+  weather: Weather = 'dry';
+  gpTyre: TyreId = 'medium'; gpRepair = false;
 
   constructor(public scene: Scene, public env: Env, public T: Track, public car: CarVisual, public tex: { smokeTex: Texture; sparkTex: Texture; concreteN: Texture }) {
-    this.vehicle = new Vehicle(scene, car, T, { steering: settings.steeringHelp, abs: settings.brakingAssist, tc: settings.tractionControl });
+    this.vehicle = new Vehicle(scene, car, T, { steering: true, abs: true, tc: true });
+    this.vehicle.arcade = true;
     this.vehicle.brakeBias = Math.max(0.52, Math.min(0.66, Number(settings.brakeBias) || 0.58));
     this.cam = new ChaseCam(scene);
     this.cam.shakeScale = settings.cameraShake ? 1 : 0;
@@ -145,7 +159,7 @@ class Game {
     scene.activeCamera = this.cam.cam;
     env.setCameras([this.cam.cam, this.tvCam]);
     this.fx = new Effects(scene, quality, tex.smokeTex, tex.sparkTex, car.mats.carbon);
-    if (quality === 'high') this.fx.addHaze(this.cam.cam);
+    // no heat haze: it blurred the cars ahead
     this.auto = new AutoDriver(T);
     this.stackRubber = new PBRMaterial('stackRubber', scene);
     this.stackRubber.albedoColor = new Color3(0.035, 0.035, 0.04); this.stackRubber.metallic = 0; this.stackRubber.roughness = 0.82;
@@ -181,6 +195,7 @@ class Game {
     };
     this.scene.onBeforePhysicsObservable.add(() => {
       const v = this.vehicle;
+      if (this.pendingRepair) { this.pendingRepair = false; this.repairUsed = true; v.repairInPlace(); }
       const inp = this.inputs;
       // parts break off less easily when racing; the crash test keeps the full damage
       v.toughness = mode === 'tt' || mode === 'race' ? 1.8 : 1;
@@ -235,8 +250,10 @@ class Game {
     v.onDetach = (key, node) => {
       this.fx.sparkAt(node.getAbsolutePosition(), 25, v.body.getLinearVelocity().scale(0.4));
       if (mode === 'tt' || mode === 'race') {
-        const names: Record<string, string> = { frontWing: 'FRONT WING', nose: 'NOSE', rearWing: 'REAR WING', wFR: 'WHEEL', wFL: 'WHEEL', wRR: 'WHEEL', wRL: 'WHEEL' };
-        this.flash(`${names[key] ?? 'PART'} BROKEN OFF · PRESS R TO FIX THE CAR`, 4);
+        const names: Record<string, string> = { frontWing: 'Front wing', nose: 'Nose', rearWing: 'Rear wing', wFR: 'A wheel', wFL: 'A wheel', wRR: 'A wheel', wRL: 'A wheel' };
+        if (mode === 'race' && this.gpRace && this.repairArmed && !this.repairUsed) { this.pendingRepair = true; this.flash(`${names[key] ?? 'A part'} broke off. Your repair fixed the car.`, 4); }
+        else if (mode === 'race' && this.gpRace) this.flash(`${names[key] ?? 'A part'} broke off. ${this.repairUsed ? 'Your repair is used up' : 'You brought no repair'} for this race.`, 4);
+        else this.flash(`${names[key] ?? 'A part'} broke off. Press R to fix the car.`, 4);
       }
     };
   }
@@ -292,7 +309,7 @@ class Game {
     // fps tracking
     const f = engine.getFps(); if (isFinite(f)) { this.fpsHist.push(f); if (this.fpsHist.length > 600) this.fpsHist.shift(); }
     if (driving && !paused) this.dynamicResolution(dt);
-    if (this.showFps && (this.fpsTick = (this.fpsTick + 1) % 15) === 0) $('fps').textContent = `${f.toFixed(0)} fps · ${quality.toUpperCase()} · ${Math.round(100 / this.resLevel)}% res`;
+    if (this.showFps && (this.fpsTick = (this.fpsTick + 1) % 15) === 0) $('fps').textContent = `${f.toFixed(0)} fps, ${quality}, ${Math.round(100 / this.resLevel)}% resolution`;
     if (this.msgTimer > 0) { this.msgTimer -= dt; if (this.msgTimer <= 0) $('msg').textContent = ''; }
   }
 
@@ -349,16 +366,11 @@ class Game {
     const v = this.vehicle;
     $('speed').textContent = String(Math.round(Math.max(0, v.fwdSpeed) * 3.6));
     $('gear').textContent = v.reverse ? 'R' : v.speed < 0.5 && this.inputs.throttle < 0.05 ? 'N' : String(v.gear);
-    const r = Math.max(0, Math.min(1, (v.rpm - 4000) / (12400 - 4000)));
-    $('rpmFill').style.width = `${(r * 100).toFixed(1)}%`;
-    $('rpmFill').classList.toggle('limit', v.rpm > 12000);
+    this.setShiftLights(v.rpm);
     $('gval').textContent = (mode === 'tt' || mode === 'race' ? Math.hypot(v.gLat, v.gLong) : v.gNow).toFixed(1);
-    $('aidTC').className = settings.tractionControl ? (v.tcActive ? 'active' : 'on') : '';
-    $('aidABS').className = settings.brakingAssist ? (v.absActive ? 'active' : 'on') : '';
-    $('aidST').className = settings.steeringHelp ? 'on' : '';
     if (mode === 'tt') {
       $('lapTime').textContent = this.lapRunning ? fmt(this.lapTime) : fmt(0);
-      $('lapLbl').textContent = 'LAP'; $('bestLbl').textContent = 'BEST';
+      $('lapLbl').textContent = 'Lap'; $('bestLbl').textContent = 'Best';
       $('bestTime').textContent = fmt(this.best);
       const dEl = $('delta');
       const k = Math.floor(this.lapDist / 10);
@@ -367,8 +379,8 @@ class Game {
         const d = this.lapTime - bt;
         this.cockpit.timing.delta = d;
         dEl.textContent = `${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(3)}`;
-        dEl.className = 'val mono ' + (d < 0 ? 'ahead' : 'behind');
-      } else { dEl.textContent = '±0.000'; dEl.className = 'val mono'; this.cockpit.timing.delta = null; }
+        dEl.className = 'val num'; $('deltaBox').classList.toggle('ahead', d < 0); $('deltaBox').classList.toggle('behind', d >= 0);
+      } else { dEl.textContent = '±0.000'; dEl.className = 'val num'; $('deltaBox').classList.remove('ahead', 'behind'); this.cockpit.timing.delta = null; }
       const tm = this.cockpit.timing;
       tm.lapTime = this.lapRunning ? this.lapTime : null; tm.deltaLabel = 'DELTA TO BEST';
       tm.lastLap = isFinite(this.lastLap) ? this.lastLap : null; tm.bestLap = isFinite(this.best) ? this.best : null;
@@ -377,10 +389,19 @@ class Game {
       // filled in by raceHud
     } else {
       $('lapTime').textContent = `${Math.round(v.speed * 3.6)} km/h`;
-      $('lapLbl').textContent = 'SPEED'; $('bestLbl').textContent = 'TARGET'; $('bestTime').textContent = `${this.launchKmh} km/h`;
+      $('lapLbl').textContent = 'Speed'; $('bestLbl').textContent = 'Target'; $('bestTime').textContent = `${this.launchKmh} km/h`;
     }
     const p = this.car.root.position;
     const dot = $('mmDot'); dot.setAttribute('cx', ((p.x - this.mm.x0) * this.mm.s + this.mm.ox).toFixed(1)); dot.setAttribute('cy', ((-p.z - this.mm.z0) * this.mm.s + this.mm.oy).toFixed(1));
+  }
+  /** 15 shift lights, lit in order from 7000 rpm; all of them flash at the shift point. */
+  shiftLit = -1;
+  setShiftLights(rpm: number) {
+    const lit = rpm > 12000 ? 16 : Math.max(0, Math.min(15, Math.floor((rpm - 7000) / 5000 * 15)));
+    if (lit === this.shiftLit) return;
+    this.shiftLit = lit;
+    const el = $('shift'); el.classList.toggle('limit', lit === 16);
+    const ls = el.children; for (let i = 0; i < 15; i++) ls[i].classList.toggle('on', i < lit);
   }
   mm = { x0: 0, z0: 0, s: 1, ox: 0, oy: 0 };
   buildMinimap() {
@@ -390,7 +411,7 @@ class Game {
     this.mm = { x0, z0, s, ox: 5 + (90 - (x1 - x0) * s) / 2, oy: 5 + (90 - (z1 - z0) * s) / 2 };
     let d = '';
     for (let i = 0; i < T.n; i += 4) d += `${i ? 'L' : 'M'}${((T.px[i] - x0) * s + this.mm.ox).toFixed(1)} ${((-T.pz[i] - z0) * s + this.mm.oy).toFixed(1)} `;
-    $('mmPath').setAttribute('d', d + 'Z');
+    $('mmPath').setAttribute('d', d + 'Z'); $('mmPathBg').setAttribute('d', d + 'Z');
   }
   flash(text: string, t = 2.5) { $('msg').textContent = text; this.msgTimer = t; }
 
@@ -401,7 +422,7 @@ class Game {
     for (const c of CIRCUITS) {
       const b = document.createElement('button');
       b.className = 'btn' + (c.id === this.T.id ? ' primary' : '');
-      b.innerHTML = `${c.name} <span class="sub">${(c.length / 1000).toFixed(2)} km${c.id === 'marrowdale' ? ' · made up' : ' · real layout'}</span>`;
+      b.innerHTML = `${c.name} <span class="sub">${(c.length / 1000).toFixed(2)} km${c.id === 'marrowdale' ? ', made up' : ', real layout'}</span>`;
       b.onclick = () => {
         if (c.id === this.T.id) { show('circuits', false); return; }
         settings.circuit = c.id; saveSettings(settings);
@@ -416,7 +437,7 @@ class Game {
     (list.querySelector('.primary') as HTMLButtonElement | null)?.focus();
   }
 
-  hideAll() { for (const id of ['menu', 'circuits', 'hud', 'crashPanel', 'crashResult', 'lapResult', 'settings', 'credits', 'pause', 'replayBadge', 'raceResult', 'tower', 'lights', 'posBox']) show(id, false); $('mmCars').innerHTML = ''; }
+  hideAll() { for (const id of ['menu', 'circuits', 'hud', 'crashPanel', 'crashResult', 'lapResult', 'settings', 'credits', 'pause', 'replayBadge', 'raceResult', 'tower', 'lights', 'posBox', 'gp', 'gpShop', 'gpEnd']) show(id, false); $('mmCars').innerHTML = ''; }
 
   enterMenu() {
     mode = 'menu'; paused = false; timeScale = 1; this.autoOn = false;
@@ -431,7 +452,10 @@ class Game {
     this.cam.orbit = true; this.cam.orbitAngle = Math.atan2(s.tx, s.tz) + 0.55;
     this.cam.snap(this.car.root);
     $('bestLine').textContent = isFinite(this.best) ? `Best lap ${fmt(this.best)}` : '';
-    ($('ttBtn') as HTMLButtonElement).focus();
+    this.setWeather('dry');
+    const g = this.gp;
+    $('gpSub').textContent = g && g.round < g.calendar.length ? `Round ${g.round + 1} of ${g.calendar.length}: ${circuitName(g.calendar[g.round].circuit)}` : '20 real circuits, 2 laps each';
+    ($('gpBtn') as HTMLButtonElement).focus();
   }
 
   startTimeTrial() {
@@ -441,6 +465,7 @@ class Game {
     this.clearProps();
     this.hideAll(); show('hud'); $('keysHint').style.opacity = '1'; setTimeout(() => { $('keysHint').style.opacity = '0'; }, 6000);
     show('deltaBox');
+    this.fitCar('medium', 'dry', null); this.gpRace = false;
     const s = this.T.sample(this.T.length - 10);
     this.vehicle.reset(new Vector3(s.x, 0.03, s.z), Math.atan2(s.tx, s.tz));
     this.hint = s.i; this.lastD = this.T.length - 10;
@@ -450,7 +475,7 @@ class Game {
     this.cam.snap(this.car.root);
     this.input.reset();
     canvas.focus();
-    this.flash('GO!', 1.5);
+    this.flash('Go', 1.5);
   }
 
   lapStep(dt: number) {
@@ -470,19 +495,19 @@ class Game {
     if (dd > -5) this.lapDist = Math.max(0, this.lapDist + dd);
     const k = Math.floor(this.lapDist / 10);
     while (this.curSplits.length <= k) this.curSplits.push(this.lapTime);
-    if (this.lapValid && Math.abs(q.lat) > ROAD_HALF + KERB_W + 1.1) { this.lapValid = false; this.flash('TRACK LIMITS · LAP INVALID', 3); }
+    if (this.lapValid && Math.abs(q.lat) > ROAD_HALF + KERB_W + 1.1) { this.lapValid = false; this.flash('Track limits. This lap won’t count.', 3); }
   }
 
   finishLap() {
     const t = this.lapTime; const valid = this.lapValid && this.vehicle.detached.size === 0;
     this.lapCount++; this.lastLap = t;
     let note = '';
-    if (!valid) note = this.vehicle.detached.size ? 'Car damaged · not saved' : 'Lap invalid · not saved';
+    if (!valid) note = this.vehicle.detached.size ? 'Car damaged, so it’s not saved' : 'Off the track, so it’s not saved';
     else if (t < this.best) {
-      note = isFinite(this.best) ? `New best · ${(t - this.best).toFixed(3)}` : 'First best lap saved';
+      note = isFinite(this.best) ? `New best, ${(t - this.best).toFixed(3)}` : 'First best lap saved';
       this.best = t; this.bestSplits = this.curSplits.slice(); this.saveBest();
     } else note = `+${(t - this.best).toFixed(3)} to best`;
-    $('lapResTitle').textContent = valid ? 'LAP COMPLETE' : 'LAP COMPLETE (INVALID)';
+    $('lapResTitle').textContent = valid ? 'Lap complete' : 'Lap complete, not counted';
     $('lapResTime').textContent = fmt(t); $('lapResNote').textContent = note;
     show('lapResult'); setTimeout(() => { if (mode === 'tt') show('lapResult', false); }, 4500);
   }
@@ -642,10 +667,19 @@ class Game {
   // ---------------- UI
   hookUI() {
     const startTT = () => { if (!ready) { pendingStart = () => this.startTimeTrial(); setProgress(Math.max(0.1, 0), undefined); $('loadTxt').textContent = 'Starting as soon as it is loaded…'; return; } this.startTimeTrial(); };
-    const startRace = () => { if (!ready) { pendingStart = () => this.startRace(); $('loadTxt').textContent = 'Starting as soon as it is loaded…'; return; } this.startRace(); };
+    const startRace = () => { if (!ready) { pendingStart = () => this.startRace(false); $('loadTxt').textContent = 'Starting as soon as it is loaded…'; return; } this.startRace(false); };
     $('raceBtn').onclick = startRace;
-    $('raceAgain').onclick = () => this.startRace();
-    $('raceMenu').onclick = () => this.enterMenu();
+    $('raceAgain').onclick = () => this.startRace(false);
+    $('raceMenu').onclick = () => { if (this.gpRace) this.openGP(); else this.enterMenu(); };
+    $('gpBtn').onclick = () => { if (!ready) { pendingStart = () => this.openGP(); $('loadTxt').textContent = 'Opening as soon as it is loaded…'; return; } this.openGP(); };
+    $('gpNext').onclick = () => this.gpFinish();
+    $('gpGo').onclick = () => this.gpStart();
+    $('gpShopBtn').onclick = () => this.openShop();
+    $('gpBack').onclick = () => this.enterMenu();
+    $('shopClose').onclick = () => this.openGP();
+    $('gpNew').onclick = () => { if (confirm('Start a new Grand Prix? Your points, money, tyres and upgrades go back to the start.')) { this.gp = newGP(); saveGP(this.gp); this.gpTyreRound = -1; this.openGP(); } };
+    $('gpEndNew').onclick = () => { this.gp = newGP(); saveGP(this.gp); this.gpTyreRound = -1; this.openGP(); };
+    $('gpEndMenu').onclick = () => this.enterMenu();
     const startCT = () => { if (!ready) { pendingStart = () => this.enterCrashSetup(); return; } this.enterCrashSetup(); };
     $('ttBtn').onclick = startTT; $('ctBtn').onclick = startCT;
     $('setBtn').onclick = () => this.openSettings();
@@ -669,7 +703,7 @@ class Game {
     $('resumeBtn').onclick = () => this.resume();
     $('restartBtn').onclick = () => this.restart();
     $('pauseSet').onclick = () => this.openSettings();
-    $('quitBtn').onclick = () => this.enterMenu();
+    $('quitBtn').onclick = () => { if (mode === 'race' && this.gpRace) { this.gpRace = false; this.openGP(); } else this.enterMenu(); };
     this.input.onPress = code => {
       if (code === 'KeyR') { if (mode === 'race') this.resetPlayer(); else this.restart(); }
       else if (code === 'Escape') { if (mode === 'tt' || mode === 'race' || mode === 'crashRun' || mode === 'crashDone') this.togglePause(); else if (mode === 'crashSetup') this.enterMenu(); }
@@ -688,24 +722,24 @@ class Game {
       const step = code === 'BracketRight' || code === 'Equal' ? 0.005 : -0.005;
       v.brakeBias = Math.round(Math.max(0.52, Math.min(0.66, v.brakeBias + step)) * 1000) / 1000;
       settings.brakeBias = v.brakeBias; saveSettings(settings);
-      this.flash(`BRAKE BIAS ${(v.brakeBias * 100).toFixed(1)}% FRONT`, 1);
+      this.flash(`Brake bias ${(v.brakeBias * 100).toFixed(1)}% front`, 1);
     } else if (code === 'KeyP') {
       v.pitLimiter = !v.pitLimiter;
-      this.flash(v.pitLimiter ? `PIT LIMITER ON · ${PIT_KMH} KM/H` : 'PIT LIMITER OFF', 1.2);
+      this.flash(v.pitLimiter ? `Pit limiter on, ${PIT_KMH} km/h` : 'Pit limiter off', 1.2);
     } else if (code === 'KeyN') {
-      if (!v.neutral && v.speed * 3.6 > 100) { this.flash('NEUTRAL ONLY BELOW 100 KM/H', 1.2); return; }
+      if (!v.neutral && v.speed * 3.6 > 100) { this.flash('Neutral works below 100 km/h', 1.2); return; }
       v.neutral = !v.neutral;
-      this.flash(v.neutral ? 'NEUTRAL · PRESS N TO DRIVE' : 'IN GEAR', 1.2);
+      this.flash(v.neutral ? 'Neutral. Press N to drive.' : 'In gear', 1.2);
     } else if (code === 'Tab') {
       const name = this.cockpit.nextPage();
-      this.flash(`WHEEL SCREEN: ${name}`, 1);
+      this.flash(`Wheel screen: ${name.charAt(0) + name.slice(1).toLowerCase()}`, 1);
     }
   }
   cycleCam() {
     const order: ('cockpit' | 'chase' | 'far' | 'tcam' | 'tv')[] = mode === 'tt' || mode === 'race' ? ['cockpit', 'chase', 'far', 'tcam'] : ['tv', 'cockpit', 'chase', 'far', 'tcam'];
     const i = order.indexOf(this.camMode as any);
     this.camMode = order[(i + 1) % order.length];
-    const names = { cockpit: 'COCKPIT VIEW', chase: 'CHASE VIEW', far: 'FAR CHASE', tcam: 'T-CAM', tv: 'TV CAMERA' };
+    const names = { cockpit: 'Cockpit view', chase: 'Chase view', far: 'Far chase view', tcam: 'T-cam', tv: 'TV camera' };
     this.flash(names[this.camMode], 1.2);
     if (this.camMode !== 'tv') {
       this.cam.mode = this.camMode; this.cam.snap(this.car.root);
@@ -733,12 +767,7 @@ class Game {
         setTimeout(() => location.reload(), 600);
       };
     }
-    $('qNote').textContent = `Current: ${quality.toUpperCase()} (GPU: ${det.gpu.slice(0, 60)})`;
-    const bind = (id: string, key: 'steeringHelp' | 'brakingAssist' | 'tractionControl') => {
-      const el = $<HTMLInputElement>(id); el.checked = settings[key];
-      el.onchange = () => { settings[key] = el.checked; saveSettings(settings); this.applyAids(); };
-    };
-    bind('optSteer', 'steeringHelp'); bind('optBrake', 'brakingAssist'); bind('optTC', 'tractionControl');
+    $('qNote').textContent = `Now on ${quality}. Graphics chip: ${det.gpu.slice(0, 60)}`;
     const shk = $<HTMLInputElement>('optShake'); shk.checked = settings.cameraShake;
     shk.onchange = () => { settings.cameraShake = shk.checked; saveSettings(settings); this.cam.shakeScale = shk.checked ? 1 : 0; };
     const hd = $<HTMLInputElement>('optHead'); hd.checked = settings.headMovement;
@@ -746,7 +775,6 @@ class Game {
     const snd = $<HTMLInputElement>('optSound'); snd.checked = !this.sound.muted;
     snd.onchange = () => { this.sound.muted = !snd.checked; try { localStorage.setItem('slipangle.mute', this.sound.muted ? '1' : '0'); } catch { /* storage blocked */ } };
   }
-  applyAids() { this.vehicle.aids.steering = settings.steeringHelp; this.vehicle.aids.abs = settings.brakingAssist; this.vehicle.aids.tc = settings.tractionControl; }
 
   // ---------------- race: you against 19 AI drivers
   /** Build the 19 AI cars the first time a race starts: one full car per team, the team-mate is an instance of it. */
@@ -789,7 +817,10 @@ class Game {
   parkAi() {
     if (this.race) { this.race = null; this.aiCars.forEach((c, k) => this.park(c.v, k + 1)); }
   }
-  startRace() {
+  startRace(gp?: boolean) {
+    if (gp !== undefined) this.gpRace = gp;
+    const g = this.gp; const gpOn = this.gpRace && !!g && !!g.pick && g.round < g.calendar.length;
+    if (!gpOn) this.gpRace = false;
     this.sound.start();
     if (!this.aiCars.length) { this.flash('Getting the grid ready…', 1); }
     this.buildAiCars();
@@ -798,17 +829,30 @@ class Game {
     this.clearProps();
     this.hideAll(); show('hud'); show('deltaBox', false); show('posBox'); show('tower'); show('lights');
     $('keysHint').style.opacity = '1'; setTimeout(() => { $('keysHint').style.opacity = '0'; }, 6000);
+    const w: Weather = gpOn ? g!.calendar[g!.round].weather : 'dry';
+    this.fitCar(gpOn ? g!.pick!.tyre : 'medium', w, gpOn ? g : null);
+    this.raceLaps = gpOn ? GP_LAPS : 3;
+    this.repairArmed = gpOn && g!.pick!.repair && g!.repairs > 0; this.repairUsed = false; this.pendingRepair = false; this.gpDone = false;
     const race = new Race(this.T, this.raceLaps, this.raceLine);
+    race.keepDamage = gpOn;   // in a Grand Prix only a repair fixes the car; R just puts it back on the track
     race.add(DRIVERS[0], this.vehicle, false, 0);
     this.aiCars.forEach((c, k) => {
       c.v.body.setMotionType(PhysicsMotionType.DYNAMIC);
       c.vis.root.setEnabled(true);
-      race.add(DRIVERS[k + 1], c.v, true, k + 1 + Math.floor(Math.random() * 1000));
+      const rc = race.add(DRIVERS[k + 1], c.v, true, k + 1 + Math.floor(Math.random() * 1000));
+      // the others' tyres: the right ones for the weather, some on a slower dry tyre
+      const grip = tyre(gpOn ? aiTyre(w, (k + 1) * 7 + g!.round * 13) : 'medium').grip[w];
+      c.v.gripMul = grip; rc.ai!.setGrip(grip);
     });
-    // a short "qualifying": faster drivers mostly start further up, you start tenth
-    const ai = race.cars.filter(c => c.ai).sort((a, b) => (b.driver.pace + Math.random() * 0.012) - (a.driver.pace + Math.random() * 0.012));
-    const order = ai.map(c => c.idx); order.splice(9, 0, 0);
+    let order: number[];
+    if (gpOn && g!.round > 0) order = standings(g!);   // later rounds: the grid lines up in championship order
+    else {
+      // a short "qualifying": faster drivers mostly start further up, you start tenth
+      const ai = race.cars.filter(c => c.ai).sort((a, b) => (b.driver.pace + Math.random() * 0.012) - (a.driver.pace + Math.random() * 0.012));
+      order = ai.map(c => c.idx); order.splice(9, 0, 0);
+    }
     race.start(order);
+    if (gpOn) setTimeout(() => { if (mode === 'race') this.flash(`${tyre(g!.pick!.tyre).name} tyres in the ${WEATHER_NAME[w].toLowerCase()}. ${this.repairArmed ? 'One repair on board.' : 'No repair on board.'}`, 4); }, 300);
     for (const c of race.cars) c.v.syncVisuals();
     race.onContact = null;
     this.race = race; this.raceEndT = -1; this.resultT = 0; this.towerT = 0;
@@ -818,12 +862,12 @@ class Game {
     this.cam.snap(this.car.root);
     this.input.reset();
     // minimap dots for the other cars
-    const g = $('mmCars'); g.innerHTML = '';
+    const mmc = $('mmCars'); mmc.innerHTML = '';
     for (const c of race.cars) {
       if (!c.ai) continue;
       const el = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
       el.setAttribute('r', '1.9'); el.setAttribute('fill', TEAMS[c.driver.team].secondary); el.id = 'mmc' + c.idx;
-      g.appendChild(el);
+      mmc.appendChild(el);
     }
     canvas.focus();
   }
@@ -834,15 +878,15 @@ class Game {
   /** R in a race: put your car back on the track (it costs a few seconds). */
   resetPlayer() {
     const r = this.race; if (!r || r.phase === 'grid' || r.phase === 'lights') return;
-    const me = r.player!; if (me.finished) { this.startRace(); return; }
-    if (r.respawn(me, true)) { this.flash('BACK ON TRACK', 1.5); this.cam.snap(this.car.root); }
+    const me = r.player!; if (me.finished) { if (!this.gpRace) this.startRace(); return; }
+    if (r.respawn(me, true)) { this.flash('Back on track', 1.5); this.cam.snap(this.car.root); }
   }
   raceStep() {
     const r = this.race!; const me = r.player!;
     this.hint = me.hint;
     if (me.finished && this.raceEndT < 0) {
       this.raceEndT = r.time; this.autoOn = true;
-      this.flash(`FINISHED · P${me.pos} OF 20`, 4);
+      this.flash(`Finished P${me.pos} of 20`, 4);
     }
   }
   raceHud(dt: number) {
@@ -850,11 +894,11 @@ class Game {
     // start lights
     const lights = $('lights').children;
     if (r.phase === 'grid' || r.phase === 'lights') { for (let i = 0; i < 5; i++) lights[i].classList.toggle('on', i < r.lightsOn); show('lights'); this.lightsT = 0; }
-    else if (this.lightsT < 1) { this.lightsT += dt; for (let i = 0; i < 5; i++) lights[i].classList.remove('on'); if (this.lightsT < dt * 1.5) this.flash('GO!', 1.2); if (this.lightsT >= 1) show('lights', false); }
+    else if (this.lightsT < 1) { this.lightsT += dt; for (let i = 0; i < 5; i++) lights[i].classList.remove('on'); if (this.lightsT < dt * 1.5) this.flash('Go', 1.2); if (this.lightsT >= 1) show('lights', false); }
     const lap = Math.min(r.laps, me.lapsDone + 1);
-    $('lapLbl').textContent = me.finished ? 'FINISHED' : `LAP ${lap}/${r.laps}`;
+    $('lapLbl').textContent = me.finished ? 'Finished' : `Lap ${lap} of ${r.laps}`;
     $('lapTime').textContent = fmt(me.finished ? me.finishT : r.time);
-    $('bestLbl').textContent = 'BEST'; $('bestTime').textContent = fmt(me.bestLap);
+    $('bestLbl').textContent = 'Best'; $('bestTime').textContent = fmt(me.bestLap);
     $('posVal').textContent = `P${me.pos}`;
     const ahead = r.cars.find(c => c.pos === me.pos - 1);
     const tm = this.cockpit.timing;
@@ -863,7 +907,7 @@ class Game {
     tm.deltaLabel = 'GAP TO CAR AHEAD'; tm.delta = ahead && racing ? r.gap(ahead, me) : null;
     tm.lastLap = isFinite(me.lastLap) ? me.lastLap : null; tm.bestLap = isFinite(me.bestLap) ? me.bestLap : null;
     tm.pos = me.pos; tm.cars = r.cars.length; tm.lap = lap; tm.laps = r.laps;
-    $('gapVal').textContent = ahead ? `${ahead.driver.code} ${r.gap(ahead, me).toFixed(1)}s` : 'LEADING';
+    $('gapVal').textContent = ahead ? `${ahead.driver.code} ${r.gap(ahead, me).toFixed(1)}s` : 'Leading';
     // minimap dots
     for (const c of r.cars) {
       if (!c.ai) continue; const p = c.v.vis.root.position; const el = document.getElementById('mmc' + c.idx); if (!el) continue;
@@ -881,7 +925,7 @@ class Game {
       for (const k of Array.from(show_).sort((a, b) => a - b)) {
         const c = sorted[k];
         if (last >= 0 && k > last + 1) html += '<div class="r sep"></div>';
-        const gap = k === 0 ? 'LEADER' : c.finished && lead.finished ? `+${(c.finishT - lead.finishT).toFixed(1)}` : `+${r.gap(lead, c).toFixed(1)}`;
+        const gap = k === 0 ? 'Leader' : c.finished && lead.finished ? `+${(c.finishT - lead.finishT).toFixed(1)}` : `+${r.gap(lead, c).toFixed(1)}`;
         html += `<div class="r${c === me ? ' me' : ''}"><span class="p">${k + 1}</span><span class="bar" style="background:${TEAMS[c.driver.team].secondary}"></span><span class="c">${c.driver.code}</span><span class="g">${gap}</span></div>`;
         last = k;
       }
@@ -900,13 +944,152 @@ class Game {
     const lead = sorted[0];
     const fastest = sorted.reduce((m, c) => (c.bestLap < m.bestLap ? c : m), sorted[0]);
     $('raceResTitle').textContent = me.pos === 1 ? 'You won!' : `You finished P${me.pos}`;
-    $('raceResNote').textContent = `${r.laps} laps of ${this.T.name} · fastest lap ${fastest.driver.name} ${fmt(fastest.bestLap)}`;
+    $('raceResNote').textContent = `${r.laps} laps of ${this.T.name}. Fastest lap: ${fastest.driver.name}, ${fmt(fastest.bestLap)}.` +
+      (this.gpRace ? ` You earn ${POINTS[me.pos - 1] ?? 0} points and ${money(RACE_MONEY[me.pos - 1])}.` : '');
+    show('raceAgain', !this.gpRace); show('gpNext', this.gpRace);
     let html = '';
     for (const c of sorted) {
       const time = c === lead ? fmt(c.finishT) : c.finished ? `+${(c.finishT - lead.finishT).toFixed(3)}` : 'running';
       html += `<tr class="${c === me ? 'me' : ''}"><td class="n">${c.pos}</td><td><span class="bar" style="background:${TEAMS[c.driver.team].secondary}"></span>${c.driver.name}</td><td>${TEAMS[c.driver.team].name}</td><td class="n">${time}</td><td class="n">${fmt(c.bestLap)}</td></tr>`;
     }
     $('raceTable').innerHTML = html;
+  }
+
+  // ---------------- Grand Prix
+  /** Fit the player's car: tyre grip for the weather, and the Grand Prix upgrades (none outside a Grand Prix). */
+  fitCar(t: TyreId, w: Weather, g: GPState | null) {
+    this.setWeather(w);
+    this.vehicle.gripMul = tyre(t).grip[w];
+    Object.assign(this.vehicle, upgradeEffect(g ? g.upgrades : { engine: 0, aero: 0, brakes: 0, gearbox: 0 }));
+  }
+  /** Light, sky and road for the weather: a wet road is darker and shinier. */
+  setWeather(w: Weather) {
+    this.weather = w; this.env.setWeather(w);
+    const road = this.scene.getMaterialByName('asphalt') as PBRMaterial | null;
+    if (road) {
+      const k = w === 'wet' ? 1 : w === 'damp' ? 0.5 : 0;
+      road.albedoColor = new Color3(1 - 0.38 * k, 1 - 0.38 * k, 1 - 0.34 * k);
+      road.roughness = 1 - 0.42 * k; road.metallicF0Factor = 0.55 + 0.3 * k;
+    }
+  }
+  openGP() {
+    if (!this.gp) { this.gp = newGP(); saveGP(this.gp); }
+    const g = this.gp;
+    if (g.round >= g.calendar.length) { this.showGPEnd(); return; }
+    if (mode !== 'menu') this.enterMenu();
+    this.parkAi();
+    show('menu', false); show('gpShop', false); show('gpEnd', false); show('gp');
+    const next = g.calendar[g.round];
+    this.setWeather(next.weather);
+    // default tyre: the best one left for this weather
+    const left = TYRES.filter(t => g.tyres[t.id] > 0);
+    if (!g.tyres[this.gpTyre] || this.gpTyreRound !== g.round) {
+      this.gpTyre = (left.slice().sort((a, b) => b.grip[next.weather] - a.grip[next.weather])[0] ?? TYRES[1]).id;
+      this.gpRepair = false; this.gpTyreRound = g.round;
+    }
+    this.renderGP();
+  }
+  private gpTyreRound = -1;
+  renderGP() {
+    const g = this.gp!; const next = g.calendar[g.round]; const w = next.weather;
+    const best = Math.max(...TYRES.map(t => t.grip[w]));
+    $('gpRound').textContent = `Round ${g.round + 1} of ${g.calendar.length}`;
+    $('gpCountry').textContent = circuitName(next.circuit);
+    $('gpWeather').textContent = WEATHER_NAME[w]; $('gpWeather').className = 'wx ' + w;
+    $('gpMoney').textContent = money(g.money);
+    const tb = $('gpTyres'); tb.innerHTML = '';
+    for (const t of TYRES) {
+      const b = document.createElement('button');
+      b.className = 'tyre' + (t.id === this.gpTyre ? ' on' : '');
+      b.disabled = g.tyres[t.id] <= 0;
+      b.innerHTML = `<i style="border-color:${t.colour}">${t.short}</i><span>${t.name}</span><b class="num">${g.tyres[t.id]} left</b>`;
+      b.onclick = () => { this.gpTyre = t.id; this.renderGP(); };
+      tb.appendChild(b);
+    }
+    const tg = tyre(this.gpTyre).grip[w];
+    const pct = Math.round((1 - tg / best) * 100);
+    $('gpTyreNote').textContent = pct <= 0 ? `${tyre(this.gpTyre).name} is the fastest tyre in these conditions.` :
+      `${tyre(this.gpTyre).name} has about ${pct}% less grip here than the best tyre for ${WEATHER_NAME[w].toLowerCase()} conditions.`;
+    const rp = $<HTMLInputElement>('gpRepair');
+    rp.checked = this.gpRepair && g.repairs > 0; rp.disabled = g.repairs <= 0;
+    rp.onchange = () => { this.gpRepair = rp.checked; };
+    $('gpRepairLbl').textContent = g.repairs > 0 ? `Bring a repair (${g.repairs} of 4 left). If a part breaks, it fixes the car at once. Not used, you keep it.` : 'No repairs left.';
+    // standings: top ten, and you if you are further back
+    const st = standings(g); let html = '';
+    st.forEach((d, k) => {
+      if (k >= 10 && d !== 0) return;
+      html += `<tr class="${d === 0 ? 'me' : ''}"><td class="n">${k + 1}</td><td><span class="bar" style="background:${TEAMS[DRIVERS[d].team].secondary}"></span>${DRIVERS[d].name}</td><td class="n">${g.points[d]}</td></tr>`;
+    });
+    $('gpStand').innerHTML = html;
+    html = '';
+    g.calendar.forEach((c, k) => {
+      const res = g.results[k];
+      html += `<tr class="${k === g.round ? 'next' : ''}"><td class="n">${k + 1}</td><td>${circuitName(c.circuit)}</td><td><span class="wx ${c.weather}">${WEATHER_NAME[c.weather]}</span></td><td class="n">${res ? `P${res.myPos} <span class="ty">${tyre(res.tyre).short}</span>` : ''}</td></tr>`;
+    });
+    $('gpCal').innerHTML = html;
+    $('gpLoadNote').textContent = next.circuit !== this.T.id ? `${circuitName(next.circuit)} loads when you start.` : '';
+  }
+  gpStart() {
+    const g = this.gp!; const next = g.calendar[g.round];
+    g.pick = { tyre: this.gpTyre, repair: this.gpRepair && g.repairs > 0 }; saveGP(g);
+    if (next.circuit !== this.T.id) {
+      settings.circuit = next.circuit; saveSettings(settings);
+      try { sessionStorage.setItem('slipangle.gpgo', '1'); } catch { /* storage blocked */ }
+      $('gpLoadNote').textContent = `Loading ${circuitName(next.circuit)}…`;
+      const u = new URL(location.href); u.searchParams.delete('circuit');
+      setTimeout(() => location.replace(u.toString()), 200);
+      return;
+    }
+    this.startRace(true);
+  }
+  /** After a Grand Prix race: count the points, pay the prize money, use up the tyre set (and the repair if it was
+   *  used), then go on to the next round. */
+  gpFinish() {
+    const r = this.race; const g = this.gp;
+    if (!r || !g || !g.pick || this.gpDone) { this.openGP(); return; }
+    this.gpDone = true;
+    const order = r.cars.slice().sort((a, b) => a.pos - b.pos).map(c => c.idx);
+    order.forEach((d, k) => { g.points[d] += POINTS[k] ?? 0; });
+    const myPos = order.indexOf(0) + 1;
+    const earned = RACE_MONEY[myPos - 1];
+    g.money += earned;
+    g.tyres[g.pick.tyre] = Math.max(0, g.tyres[g.pick.tyre] - 1);
+    if (this.repairUsed) g.repairs = Math.max(0, g.repairs - 1);
+    g.results.push({ order, myPos, tyre: g.pick.tyre, points: POINTS[myPos - 1] ?? 0, money: earned });
+    g.round++; g.pick = null;
+    saveGP(g);
+    this.gpRace = false;
+    this.openGP();
+  }
+  showGPEnd() {
+    const g = this.gp!;
+    if (mode !== 'menu') this.enterMenu();
+    this.parkAi();
+    const st = standings(g); const place = st.indexOf(0) + 1;
+    if (!g.finalPaid) { g.finalPaid = true; g.money += FINAL_PRIZE[place - 1]; saveGP(g); }
+    show('menu', false); show('gp', false); show('gpShop', false); show('gpEnd');
+    $('gpEndPos').textContent = `P${place}`;
+    $('gpEndNote').textContent = `${g.points[0]} points over ${g.calendar.length} races. Your prize for P${place}: ${money(FINAL_PRIZE[place - 1])}. You finish with ${money(g.money)}.`;
+    let html = '';
+    st.slice(0, 10).forEach((d, k) => { html += `<tr class="${d === 0 ? 'me' : ''}"><td class="n">${k + 1}</td><td><span class="bar" style="background:${TEAMS[DRIVERS[d].team].secondary}"></span>${DRIVERS[d].name}</td><td class="n">${g.points[d]}</td></tr>`; });
+    if (place > 10) html += `<tr class="me"><td class="n">${place}</td><td>You</td><td class="n">${g.points[0]}</td></tr>`;
+    $('gpEndTable').innerHTML = html;
+  }
+  openShop() {
+    const g = this.gp!;
+    show('gp', false); show('gpShop');
+    $('shopMoney').textContent = money(g.money);
+    const list = $('shopList'); list.innerHTML = '';
+    for (const u of UPGRADES) {
+      const lvl = g.upgrades[u.id]; const cost = u.cost[lvl];
+      const row = document.createElement('div'); row.className = 'shoprow';
+      row.innerHTML = `<div class="sh"><b>${u.name}</b><span class="pips">${[0, 1, 2].map(k => `<i class="${k < lvl ? 'on' : ''}"></i>`).join('')}</span></div><div class="note">${u.what}</div>`;
+      const b = document.createElement('button'); b.className = 'btn' + (cost !== undefined && g.money >= cost ? ' primary' : '');
+      b.textContent = cost === undefined ? 'Fully upgraded' : `Buy level ${lvl + 1} for ${money(cost)}`;
+      b.disabled = cost === undefined || g.money < cost;
+      b.onclick = () => { if (cost === undefined || g.money < cost) return; g.money -= cost; g.upgrades[u.id]++; saveGP(g); this.openShop(); };
+      row.appendChild(b); list.appendChild(row);
+    }
   }
 
   // ---------------- test helpers (used by the automated screenshot script)

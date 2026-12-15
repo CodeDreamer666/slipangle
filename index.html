@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<meta name="claude:search" content="Slipangle is a browser open-wheel racing game. You drive timed laps on a made-up circuit or launch the car into walls, tyre barriers and ramps in a crash test. It has semi-realistic 3D graphics with a racing HUD, smoke, sparks and flying car parts." />
+<meta name="claude:search" content="Slipangle is a light browser open-wheel racing game. Race a 20-round Grand Prix on real circuit layouts named by country, with tyre choices, weather, prize money and car upgrades, or drive timed laps, single races and a crash test." />
 <title>Slipangle — Open-Wheel Racing</title>
 <link rel="icon" href="data:," />
 <link rel="stylesheet" href="./src/style.css" />
@@ -11,38 +11,35 @@
 <body>
 <canvas id="c" tabindex="0"></canvas>
 
-<!-- HUD -->
+<!-- HUD: a pit board top left, the dash bottom right, the map top right -->
 <div id="hud" class="hidden">
-  <div id="hud-top">
-    <div class="hud-block" id="lapBox">
-      <div class="lbl" id="lapLbl">LAP</div><div class="val mono" id="lapTime">0:00.000</div>
-      <div class="row"><span class="lbl" id="bestLbl">BEST</span><span class="mono" id="bestTime">--:--.---</span></div>
-    </div>
-    <div class="hud-block" id="deltaBox"><div class="lbl">DELTA</div><div class="val mono" id="delta">+0.000</div></div>
-    <div class="hud-block hidden" id="posBox"><div class="lbl">POSITION</div><div class="val mono"><span id="posVal">P10</span><span class="of">/20</span></div>
-      <div class="row"><span class="lbl">AHEAD</span><span class="mono" id="gapVal">--</span></div></div>
-    <div id="msg"></div>
+  <div id="pitboard" class="board">
+    <div class="plate hidden" id="posBox"><span class="lbl">Position</span><span class="val num"><span id="posVal">P10</span><span class="of">/20</span></span>
+      <span class="aside"><span class="lbl">Ahead</span> <span class="num" id="gapVal">--</span></span></div>
+    <div class="plate" id="lapBox"><span class="lbl" id="lapLbl">Lap</span><span class="val num" id="lapTime">0:00.000</span>
+      <span class="aside"><span class="lbl" id="bestLbl">Best</span> <span class="num" id="bestTime">--:--.---</span></span></div>
+    <div class="plate" id="deltaBox"><span class="lbl">Delta</span><span class="val num" id="delta">+0.000</span></div>
   </div>
-  <svg id="minimap" viewBox="0 0 100 100"><path id="mmPath" d="" /><g id="mmCars"></g><circle id="mmDot" r="2.6" cx="0" cy="0" /></svg>
-  <div id="tower" class="hidden"></div>
-  <div id="lights" class="hidden"><i></i><i></i><i></i><i></i><i></i></div>
+  <div id="msg"></div>
+  <svg id="minimap" viewBox="0 0 100 100"><path id="mmPathBg" d="" /><path id="mmPath" d="" /><g id="mmCars"></g><circle id="mmDot" r="2.8" cx="0" cy="0" /></svg>
+  <div id="tower" class="board hidden"></div>
+  <div id="lights" class="board hidden"><i></i><i></i><i></i><i></i><i></i></div>
   <div id="hud-bottom">
-    <div id="aids"><span id="aidTC">TC</span><span id="aidABS">ABS</span><span id="aidST">STR</span></div>
-    <div id="dash">
-      <div id="rpmBar"><div id="rpmFill"></div><div id="rpmMarks"></div></div>
+    <div id="dash" class="board">
+      <div id="shift"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
       <div id="dashRow">
-        <div id="speedBox"><span class="mono" id="speed">0</span><span class="unit">KM/H</span></div>
-        <div id="gearBox"><span id="gear">N</span></div>
-        <div id="gBox"><div class="lbl">G</div><div class="mono" id="gval">0.0</div></div>
+        <div id="speedBox" class="plate"><span class="num" id="speed">0</span><span class="unit">km/h</span></div>
+        <div id="gearBox" class="plate"><span id="gear">N</span></div>
       </div>
+      <div id="gBox"><span class="lbl">G-force</span> <span class="num" id="gval">0.0</span></div>
     </div>
   </div>
-  <div id="keysHint">W/S or ↑/↓ throttle &amp; brake · A/D steer · E boost · Q look back · R restart · C camera · Esc menu &amp; all controls</div>
+  <div id="keysHint">W and S to drive and brake, A and D to steer. E for boost, Q to look back, C for camera, R to restart, Esc for the menu and all controls.</div>
 </div>
 
 <!-- Crash test HUD -->
 <div id="crashPanel" class="panel hidden">
-  <h2>Crash Test</h2>
+  <h2>Crash test</h2>
   <label class="field">Launch speed <span class="mono" id="spdLbl">220 km/h</span>
     <input id="spd" type="range" min="60" max="340" step="10" value="220" /></label>
   <div class="field">Target</div>
@@ -58,7 +55,7 @@
   <h2>Impact report</h2>
   <div class="stats">
     <div><div class="lbl">Impact speed</div><div class="big mono" id="resSpeed">0</div><div class="unit">km/h</div></div>
-    <div><div class="lbl">Peak G-force</div><div class="big mono" id="resG">0</div><div class="unit">g (50 ms)</div></div>
+    <div><div class="lbl">Peak G-force</div><div class="big mono" id="resG">0</div><div class="unit">g over 50 ms</div></div>
     <div><div class="lbl">Parts lost</div><div class="big mono" id="resParts">0</div><div class="unit">of 7</div></div>
   </div>
   <div class="btnrow">
@@ -68,33 +65,34 @@
   </div>
 </div>
 <div id="lapResult" class="panel hidden small">
-  <div class="lbl" id="lapResTitle">LAP COMPLETE</div>
+  <div class="lbl" id="lapResTitle">Lap complete</div>
   <div class="big mono" id="lapResTime">0:00.000</div>
   <div id="lapResNote"></div>
-  <div class="hint">Keep driving for another lap, or press <span class="key">R</span> to restart</div>
+  <div class="hint">Keep driving for another lap, or press <span class="key">R</span> to restart.</div>
 </div>
 
 <div id="raceResult" class="panel wide hidden">
   <h2 id="raceResTitle">Race result</h2>
   <div id="raceResNote" class="hint"></div>
   <table id="raceTable"></table>
-  <div class="btnRow"><button class="btn primary" id="raceAgain">Race again</button><button class="btn" id="raceMenu">Menu</button></div>
+  <div class="btnrow"><button class="btn primary" id="raceAgain">Race again</button><button class="btn primary hidden" id="gpNext">Continue</button><button class="btn" id="raceMenu">Menu</button></div>
 </div>
 
-<!-- Menu -->
+<!-- Menu: one tall pit board on the left, the circuit behind it -->
 <div id="menu">
-  <div id="brand">
-    <div id="logo">SLIPANGLE</div>
-    <div id="tag">Open-wheel racing</div>
-  </div>
-  <div id="menuBtns">
-    <button class="btn primary big" id="ttBtn">Time Trial <span class="sub">One lap · beat your best</span></button>
-    <button class="btn big" id="raceBtn">Race <span class="sub">You vs 19 AI · 3 laps</span></button>
-    <button class="btn big" id="ctBtn">Crash Test <span class="sub">Launch it at a wall</span></button>
-    <button class="btn" id="circBtn">Circuit <span class="sub">Pick where you race</span></button>
-    <div class="btnrow">
-      <button class="btn ghost" id="setBtn">Settings</button>
-      <button class="btn ghost" id="credBtn">Credits</button>
+  <div id="menuBoard" class="board">
+    <h1 id="logo">Slipangle</h1>
+    <p id="tag">Open-wheel racing</p>
+    <div id="menuBtns">
+      <button class="btn primary big" id="gpBtn">Grand Prix <span class="sub" id="gpSub">20 real circuits, 2 laps each</span></button>
+      <button class="btn big" id="raceBtn">Race <span class="sub">Three laps against 19 cars</span></button>
+      <button class="btn big" id="ttBtn">Time trial <span class="sub">Beat your best lap</span></button>
+      <button class="btn big" id="ctBtn">Crash test <span class="sub">Launch the car at a wall</span></button>
+      <button class="btn" id="circBtn">Circuit <span class="sub">Pick where you race</span></button>
+      <div class="btnrow">
+        <button class="btn ghost" id="setBtn">Settings</button>
+        <button class="btn ghost" id="credBtn">Credits</button>
+      </div>
     </div>
     <div id="bestLine"></div>
   </div>
@@ -108,9 +106,6 @@
     <button data-q="auto">Auto</button><button data-q="low">Low</button><button data-q="medium">Medium</button><button data-q="high">High</button>
   </div>
   <div class="note" id="qNote"></div>
-  <label class="toggle"><input type="checkbox" id="optSteer" /> Steering help</label>
-  <label class="toggle"><input type="checkbox" id="optBrake" /> Braking assist (ABS)</label>
-  <label class="toggle"><input type="checkbox" id="optTC" /> Traction control</label>
   <label class="toggle"><input type="checkbox" id="optShake" /> Camera shake</label>
   <label class="toggle"><input type="checkbox" id="optHead" /> Head movement in cockpit view</label>
   <label class="toggle"><input type="checkbox" id="optSound" /> Sound</label>
@@ -123,6 +118,46 @@
   <div id="circList"></div>
   <div class="note" id="circNote"></div>
   <button class="btn ghost" id="circClose">Close</button>
+</div>
+
+<!-- Grand Prix: the next race on the left, the season on the right -->
+<div id="gp" class="panel hidden gp">
+  <div class="gphead"><h2>Grand Prix</h2><span class="lbl" id="gpRound">Round 1 of 20</span></div>
+  <div class="gpgrid">
+    <section class="gpnext">
+      <div class="nextplate"><span class="country" id="gpCountry">Australia</span><span class="wx" id="gpWeather">Dry</span><span class="lbl">2 laps</span></div>
+      <div class="field">Tyres for this race</div>
+      <div id="gpTyres"></div>
+      <div class="note" id="gpTyreNote"></div>
+      <label class="toggle"><input type="checkbox" id="gpRepair" /> <span id="gpRepairLbl">Bring a repair</span></label>
+      <button class="btn primary big" id="gpGo">Start race</button>
+      <div class="note" id="gpLoadNote"></div>
+      <div class="gpmoney"><span class="lbl">Money</span><span class="num" id="gpMoney">$1.50M</span></div>
+      <div class="btnrow"><button class="btn" id="gpShopBtn">Upgrades</button><button class="btn ghost" id="gpBack">Menu</button></div>
+      <button class="btn ghost" id="gpNew">Start a new Grand Prix</button>
+    </section>
+    <section>
+      <div class="field">Standings</div>
+      <table class="gptable" id="gpStand"></table>
+      <div class="field">Calendar</div>
+      <div class="calwrap"><table class="gptable cal" id="gpCal"></table></div>
+    </section>
+  </div>
+</div>
+
+<div id="gpShop" class="panel hidden">
+  <h2>Upgrades</h2>
+  <div class="gpmoney"><span class="lbl">Money</span><span class="num" id="shopMoney">$0</span></div>
+  <div id="shopList"></div>
+  <button class="btn ghost" id="shopClose">Back</button>
+</div>
+
+<div id="gpEnd" class="panel hidden">
+  <h2>Grand Prix complete</h2>
+  <div class="endplate"><span class="lbl">Final place</span><span class="num" id="gpEndPos">P1</span></div>
+  <div class="note" id="gpEndNote"></div>
+  <table class="gptable" id="gpEndTable"></table>
+  <div class="btnrow"><button class="btn primary" id="gpEndNew">New Grand Prix</button><button class="btn" id="gpEndMenu">Menu</button></div>
 </div>
 
 <div id="credits" class="panel hidden wide">
@@ -157,7 +192,7 @@
   </div>
 </div>
 
-<div id="replayBadge" class="hidden">REPLAY</div>
+<div id="replayBadge" class="hidden">Replay</div>
 <script type="module" src="./src/main.ts"></script>
 <div id="fps"></div>
 </body>

@@ -28,6 +28,7 @@ const aidsOn = !process.argv.includes('noaids');
 // 'holdw': keep W held while braking too (W+S together), as a player mashing keys might
 const holdW = process.argv.includes('holdw');
 const car = new Vehicle(scene, vis, T, { steering: aidsOn, abs: aidsOn, tc: aidsOn });
+car.arcade = process.argv.includes('arcade');
 const pe: any = scene.getPhysicsEngine();
 const FIXED = 1 / 120;
 pe.setTimeStep(FIXED); // same fixed world step as the game (main.ts)
