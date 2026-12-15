@@ -66,7 +66,7 @@ function lap(pace: number) {
     const s = T.sample(q.d); const ang = Math.acos(Math.max(-1, Math.min(1, f.x * s.tx + f.z * s.tz)));
     if (ang > 1.0 && !spun) { spins++; spun = true; } else if (ang < 0.3) spun = false;
     if (process.env.DBG && Math.abs(t % (Number(process.env.DT) || 2)) < FIXED) console.log(`  t=${t.toFixed(0)} d=${q.d.toFixed(0)} dist=${dist.toFixed(0)} v=${(car.speed * 3.6).toFixed(0)} lat=${q.lat.toFixed(1)} keys=${[...down].join("+")} wheel=${(car.steer * 57.3).toFixed(1)} yaw=${(car.body.getAngularVelocity().y * 57.3).toFixed(0)} sF=${(car.wheels[0].slipA * 57.3).toFixed(1)} sR=${(car.wheels[2].slipA * 57.3).toFixed(1)} abs=${car.absActive ? 1 : 0}`);
-    if (process.env.TYRES && Math.abs(t % 5) < FIXED) console.log(`  t=${t.toFixed(0)} v=${(car.speed * 3.6).toFixed(0)} tyres ${car.tyreT.map(x => x.toFixed(0)).join(' ')} ers ${(car.ers * 100).toFixed(0)}%`);
+    if (process.env.TYRES && Math.abs(t % 5) < FIXED) console.log(`  t=${t.toFixed(0)} v=${(car.speed * 3.6).toFixed(0)} tyres ${car.tyreT.map(x => x.toFixed(0)).join(' ')}`);
     if (dist >= T.length) break;
   }
   console.log(`pace ${pace}: ${dist >= T.length ? 'lap ' + t.toFixed(1) + ' s' : 'no lap in 200 s (' + dist.toFixed(0) + ' m)'}, widest ${maxLat.toFixed(1)} m from centre at ${worstAt.toFixed(0)} m (road edge ${ROAD_HALF} m, kerb to ${ROAD_HALF + KERB_W} m), ${offs.toFixed(1)} s off track, spins ${spins}; floor sparks ${scr.toFixed(1)} s in ${bursts} bursts (slowest ${scrMinV < 999 ? scrMinV.toFixed(0) : '-'} km/h), lowest plank ${(minPlank * 100).toFixed(1)} cm`);

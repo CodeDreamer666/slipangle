@@ -307,16 +307,14 @@ html, body { touch-action: manipulation; overscroll-behavior: none; }
   user-select: none; -webkit-user-select: none; cursor: pointer; padding: 0; }
 .tbtn.on, #tSteer.left .tl, #tSteer.right .tr { background: rgba(251, 252, 253, 0.92); color: var(--ink); border-color: #fff; }
 .tbtn.small { font-size: 15px; border-radius: 8px; }
-#tSteer { position: absolute; left: var(--pad-l); bottom: var(--pad-b); width: min(260px, 34vw); height: min(120px, 30vh); display: flex; gap: 12px; }
+#tSteer { position: absolute; left: var(--pad-l); bottom: var(--pad-b); width: min(200px, 26vw); height: min(88px, 22vh); display: flex; gap: 10px; }
 #tSteer span { flex: 1; display: grid; place-items: center; border: 2px solid rgba(255, 255, 255, 0.55); border-radius: 10px; background: rgba(20, 33, 61, 0.55); }
 #tSteer svg { width: 42%; height: 42%; fill: currentColor; color: #fff; }
 #tSteer.left .tl svg, #tSteer.right .tr svg { color: var(--ink); }
-#tGas { right: var(--pad-r); bottom: var(--pad-b); width: min(116px, 16vw); height: min(150px, 40vh); font-size: 24px; }
-#tBrake { right: calc(var(--pad-r) + min(116px, 16vw) + 12px); bottom: var(--pad-b); width: min(104px, 14vw); height: min(104px, 28vh); }
-#tBoost { right: var(--pad-r); bottom: calc(var(--pad-b) + min(150px, 40vh) + 10px); width: min(116px, 16vw); height: 46px; }
-#tBack { left: var(--pad-l); bottom: calc(var(--pad-b) + min(120px, 30vh) + 10px); width: min(124px, 17vw); height: 46px; }
+#tGas { right: var(--pad-r); bottom: var(--pad-b); width: min(88px, 12vw); height: min(112px, 30vh); font-size: 19px; }
+#tBrake { right: calc(var(--pad-r) + min(88px, 12vw) + 10px); bottom: var(--pad-b); width: min(80px, 11vw); height: min(80px, 22vh); font-size: 17px; }
 #tTop { position: absolute; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); display: flex; gap: 10px; pointer-events: none; }
-#tTop .tbtn { position: static; width: 92px; height: 40px; }
+#tTop .tbtn { position: static; width: 84px; height: 36px; }
 
 /* on a touch screen the dash sits at the bottom middle, between the thumbs */
 body.touch #hud-bottom { right: auto; left: 50%; transform: translateX(-50%); bottom: max(10px, env(safe-area-inset-bottom)); align-items: center; }

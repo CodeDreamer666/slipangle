@@ -15,7 +15,7 @@ import type { CarVisual } from './carModel';
 
 export interface WheelState {
   steer: number; rpm: number; gear: number; reverse: boolean; speed: number;
-  brakeBias: number; ers: number; boostOn: boolean; pitLimiter: boolean; neutral: boolean; tyreT: number[];
+  brakeBias: number; pitLimiter: boolean; neutral: boolean; tyreT: number[];
 }
 
 /** Timing for the wheel's screen, filled in by the game each frame. null hides a value (shown as dashes). */
@@ -245,11 +245,11 @@ export class Cockpit {
     const lit = Math.max(0, Math.min(15, Math.round((v.rpm - 9000) / 3000 * 15)));
     const flash = lit >= 15 && Math.floor(now / 90) % 2 === 0;
     const lim = v.pitLimiter ? Math.floor(now / 250) % 2 : -1;
-    const key = `${lit}|${flash}|${lim}|${v.boostOn}`;
+    const key = `${lit}|${flash}|${lim}`;
     if (key === this.last) return;
     this.last = key;
     // shift lights: green, red, then blue, all flashing at the limit. Pit limiter: the outer ones flash blue and
-    // yellow in turn, like the real cars. Boost: the two ends glow purple.
+    // yellow in turn, like the real cars.
     const l = this.leds.getContext() as CanvasRenderingContext2D;
     l.fillStyle = '#020203'; l.fillRect(0, 0, 256, 16);
     for (let i = 0; i < 15; i++) {
@@ -258,7 +258,6 @@ export class Cockpit {
       else {
         const on = flash ? false : i < lit;
         col = !on ? '#15171b' : i < 5 ? '#33ff66' : i < 10 ? '#ff2a2a' : '#4a7dff';
-        if (v.boostOn && !on && (i === 0 || i === 14)) col = '#b44dff';
       }
       l.fillStyle = col;
       l.fillRect(3 + i * 17, 3, 13, 10);
@@ -266,8 +265,8 @@ export class Cockpit {
     this.leds.update();
   }
 
-  /** One screen with only what matters while driving, in big type: gear, speed, position, lap, the gap and the
-   *  boost battery. Tyre temperatures, revs, brake bias and lap times are left off. */
+  /** One screen with only what matters while driving, in big type: gear, speed, position, lap and the gap.
+   *  Tyre temperatures, revs, brake bias and lap times are left off. */
   private drawScreen(v: WheelState) {
     const t = this.timing;
     const c = this.screen.getContext() as CanvasRenderingContext2D;
@@ -282,20 +281,15 @@ export class Cockpit {
     c.fillStyle = '#000000'; c.fillRect(0, 0, LW, LH);
     c.textAlign = 'center'; c.textBaseline = 'middle';
     // dividers
-    c.fillStyle = '#2a3038'; c.fillRect(112, 8, 2, 150); c.fillRect(270, 8, 2, 150); c.fillRect(8, 164, 368, 2);
+    c.fillStyle = '#2a3038'; c.fillRect(112, 8, 2, 200); c.fillRect(270, 8, 2, 200);
     // left: position over lap
-    label('POS', 56, 18); big(t.pos === null ? '-' : `P${t.pos}`, 56, 54, '#ffffff', 46);
-    label('LAP', 56, 96); big(t.lap === null ? '-' : t.laps === null ? String(t.lap) : `${t.lap}/${t.laps}`, 56, 130, '#ffffff', 40);
+    label('POS', 56, 22); big(t.pos === null ? '-' : `P${t.pos}`, 56, 66, '#ffffff', 50);
+    label('LAP', 56, 124); big(t.lap === null ? '-' : t.laps === null ? String(t.lap) : `${t.lap}/${t.laps}`, 56, 166, '#ffffff', 44);
     // middle: the gear, as large as it fits
-    big(gear, 192, 88, v.neutral ? '#ff4b3e' : '#ffd400', 160);
-    // right: speed
-    label('KM/H', 327, 18); big(String(kmh), 327, 78, '#3ee86a', kmh >= 100 ? 52 : 60);
-    label(t.deltaLabel.includes('GAP') ? 'GAP AHEAD' : 'VS BEST', 327, 118); big(deltaTxt, 327, 145, deltaCol, 28);
-    // bottom: the boost battery, full width
-    label(v.boostOn ? 'BOOST ON' : 'BOOST', 48, 190);
-    c.fillStyle = '#16202b'; c.fillRect(92, 178, 280, 24);
-    c.fillStyle = v.boostOn ? '#b44dff' : v.ers < 0.15 ? '#ff7a1a' : '#2f7bff';
-    c.fillRect(92, 178, 280 * Math.max(0, Math.min(1, v.ers)), 24);
+    big(gear, 192, 110, v.neutral ? '#ff4b3e' : '#ffd400', 190);
+    // right: speed over the gap
+    label('KM/H', 327, 22); big(String(kmh), 327, 70, '#3ee86a', kmh >= 100 ? 54 : 62);
+    label(t.deltaLabel.includes('GAP') ? 'GAP AHEAD' : 'VS BEST', 327, 124); big(deltaTxt, 327, 164, deltaCol, 34);
     this.screen.update();
   }
 }

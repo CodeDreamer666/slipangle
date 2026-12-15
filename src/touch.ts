@@ -88,10 +88,6 @@ export function setupTouch(input: Input) {
   steerPad($('tSteer'), input);
   hold($('tGas'), input, 'ArrowUp');
   hold($('tBrake'), input, 'ArrowDown');
-  hold($('tBoost'), input, 'KeyE');
-  hold($('tBack'), input, 'KeyB');
-  tap($('tCam'), input, 'KeyC');
-  tap($('tReset'), input, 'KeyR');
   tap($('tPause'), input, 'Escape');
   // every tap on a phone or tablet asks for full screen and landscape again, so leaving full screen by accident
   // comes back on the next tap (browsers only allow this from a tap, never on their own)

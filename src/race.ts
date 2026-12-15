@@ -133,6 +133,8 @@ export interface RaceCar {
   prog: number;          // metres covered since the start line (negative on the grid)
   lastD: number;
   finished: boolean; finishT: number;
+  /** Out of the race (DNF): the car is wrecked or stuck. outT is when it retired. */
+  out: boolean; outT: number;
   pos: number;           // 1-based position
   bestLap: number; lastLap: number; lapStart: number; lapsDone: number;
   stuckT: number; respawns: number; contacts: number;
@@ -222,7 +224,7 @@ export class AIDriver {
     let block: RaceCar | null = null, blockGap = 1e9;
     let lo = -LANE_W, hi = LANE_W;       // where I may put the car (absolute lateral position) because of cars alongside
     for (const o of cars) {
-      if (o === me || (o.finished && o.spd < 5)) continue;
+      if (o === me || o.out || (o.finished && o.spd < 5)) continue;
       const gap = wrap(o.d - me.d, L);
       if (gap < -CAR_LEN * 1.6 || gap > 90) continue;
       if (Math.abs(o.lat) > ROAD_HALF + KERB_W + 2 && Math.abs(gap) > CAR_LEN) continue; // off in the run-off: ignore
@@ -413,7 +415,7 @@ export class Race {
     const c: RaceCar = {
       idx: this.cars.length, driver, v, ai: isAI ? new AIDriver(this.line.style(seed), driver.pace, seed) : null,
       hint: 0, d: 0, lat: 0, spd: 0, heading: 0, trackHeading: 0, prog: 0, lastD: 0,
-      finished: false, finishT: 0, pos: this.cars.length + 1, bestLap: Infinity, lastLap: Infinity, lapStart: 0, lapsDone: 0,
+      finished: false, finishT: 0, out: false, outT: 0, pos: this.cars.length + 1, bestLap: Infinity, lastLap: Infinity, lapStart: 0, lapsDone: 0,
       stuckT: 0, respawns: 0, contacts: 0,
     };
     this.cars.push(c); this.inputs.push({ throttle: 0, brake: 1, steer: 0 });
@@ -436,7 +438,7 @@ export class Race {
       c.v.reset(g.pos, g.heading, 0);
       const q = this.T.query(g.pos.x, g.pos.z, 0);
       c.hint = q.i; c.d = g.d; c.lastD = g.d; c.lat = g.lat; c.prog = -g.back; c.spd = 0;
-      c.finished = false; c.finishT = 0; c.pos = k + 1; c.bestLap = Infinity; c.lastLap = Infinity; c.lapStart = 0; c.lapsDone = 0;
+      c.finished = false; c.finishT = 0; c.out = false; c.outT = 0; c.pos = k + 1; c.bestLap = Infinity; c.lastLap = Infinity; c.lapStart = 0; c.lapsDone = 0;
       c.stuckT = 0; c.respawns = 0; c.contacts = 0;
       if (c.ai) { c.ai.off = 0; c.ai.offTarget = 0; c.ai.passing = null; }
     });
@@ -461,14 +463,15 @@ export class Race {
       c.v.tow = 1;
       if (c.spd < 25) continue;
       for (const o of this.cars) {
-        if (o === c) continue;
+        if (o === c || o.out) continue;
         const g = wrap(o.d - c.d, this.T.length);
         if (g > CAR_LEN && g < 45 && Math.abs(o.lat - c.lat) < 1.6) c.v.tow = Math.min(c.v.tow, 1 - 0.35 * (1 - g / 45));
       }
     }
     for (const c of this.cars) {
       const inp = this.inputs[c.idx];
-      if (!racing) { inp.throttle = 0; inp.brake = 1; inp.steer = 0; inp.noReverse = true; }
+      if (c.out) c.v.setGhost(true);
+      if (!racing || c.out) { inp.throttle = 0; inp.brake = 1; inp.steer = 0; inp.noReverse = true; }
       else if (!c.ai) { inp.throttle = playerInput.throttle; inp.brake = playerInput.brake; inp.steer = playerInput.steer; inp.noReverse = playerInput.noReverse; }
       else if (this.time < c.ai.react) { inp.throttle = 0; inp.brake = 1; inp.steer = 0; }
       else if (c.finished && this.time - c.finishT > 1) { c.ai.drive(c, this.cars, this.time, dt, inp); inp.throttle = Math.min(inp.throttle, c.spd > 40 ? 0 : 0.5); }
@@ -496,7 +499,7 @@ export class Race {
       if (!racing) continue;
       c.prog += dd;
       // the start line is at progress 0, so lap k ends when progress passes k laps
-      while (!c.finished && c.prog >= (c.lapsDone + 1) * L) {
+      while (!c.finished && !c.out && c.prog >= (c.lapsDone + 1) * L) {
         c.lastLap = this.time - c.lapStart;
         c.bestLap = Math.min(c.bestLap, c.lastLap);
         c.lapsDone++; c.lapStart = this.time;
@@ -508,6 +511,7 @@ export class Race {
     const sorted = this.cars.slice().sort((a, b) => {
       if (a.finished && b.finished) return a.finishT - b.finishT;
       if (a.finished) return -1; if (b.finished) return 1;
+      if (a.out || b.out) return a.out && b.out ? b.outT - a.outT : a.out ? 1 : -1; // retired cars go last
       return b.prog - a.prog;
     });
     sorted.forEach((c, i) => { c.pos = i + 1; });
@@ -515,7 +519,7 @@ export class Race {
 
   /** AI cars that are stuck, beached or facing the wrong way for too long get put back on the track. */
   private recover(c: RaceCar, dt: number) {
-    if (!c.ai || c.finished) return;
+    if (!c.ai || c.finished || c.out) return;
     const wrongWay = Math.abs(wrap(c.heading - c.trackHeading, Math.PI * 2)) > 1.6;
     const up = c.v.vis.root.rotationQuaternion ? 1 - 2 * (c.v.vis.root.rotationQuaternion.x ** 2 + c.v.vis.root.rotationQuaternion.z ** 2) : 1;
     const offTrack = Math.abs(c.lat) > ROAD_HALF + KERB_W + 0.6;
@@ -535,7 +539,7 @@ export class Race {
       const dd = c.d - back, lt = this.line.latAt(dd);
       let ok = true;
       for (const o of this.cars) {
-        if (o === c) continue;
+        if (o === c || o.out) continue;
         const g = wrap(o.d - dd, L);
         if (Math.abs(g) < 12 && Math.abs(o.lat - lt) < 4) { ok = false; break; }       // a car sits there
         if (!force && o.spd >= 8 && g > -45 && g < 12 && Math.abs(o.lat) < ROAD_HALF + 2) { ok = false; break; } // one is coming

@@ -10,7 +10,7 @@ import { Track, Surface } from './track';
 import type { BodyDents } from './dent';
 /** Velocity change in one crash (m/s, added up over ~0.15 s) that leaves the body unharmed, and the body damage per m/s past it. */
 const BODY_HIT_FREE = 3, BODY_PER_DV = 0.03;
-export const MASK = { CAR: 1, PARTS: 2, WALL: 4, PROPS: 8, GROUND: 16 };
+export const MASK = { CAR: 1, PARTS: 2, WALL: 4, PROPS: 8, GROUND: 16, GHOST: 32 };
 
 export interface Inputs { throttle: number; brake: number; steer: number; noReverse?: boolean; }
 export interface Aids { steering: boolean; abs: boolean; tc: boolean; }
@@ -27,8 +27,6 @@ const REV_LIMIT = 12400;
 const CLA = 4.6, CDA = 0.92, FRONT_AERO = 0.44;  // low enough drag to reach 360 km/h
 /** Default brake bias, the share of braking on the front axle. */
 export const BIAS_DEF = 0.58;
-/** Overtake boost: extra power from the battery, and how many seconds a full battery lasts. */
-const ERS_KW = 120, ERS_SECS = 20;
 /** Pit lane speed limit. */
 export const PIT_KMH = 80;
 /** Total brake torque over one front and one rear wheel (N·m). */
@@ -100,12 +98,6 @@ export class Vehicle {
   // --- the steering wheel's controls (player car) ---
   /** Front share of the braking force, like the BB dial on a real wheel (0.52 to 0.66). */
   brakeBias = BIAS_DEF;
-  /** Battery charge for the overtake boost, 0 to 1. Filled by braking, used while boost is held. */
-  ers = 1;
-  /** Boost asked for (the overtake button is held). */
-  boost = false;
-  /** Boost actually giving power this step. */
-  boostOn = false;
   /** Pit lane speed limiter: holds the car at 80 km/h. */
   pitLimiter = false;
   /** Gearbox in neutral: the engine revs freely and drives nothing. */
@@ -179,6 +171,16 @@ export class Vehicle {
     this.body.getCollisionObservable().add(e => this.onCollision(e));
   }
 
+  /** A retired car (DNF) is a ghost: other cars drive through it, while it still sits on the ground and walls. */
+  ghost = false;
+  setGhost(on: boolean) {
+    if (this.ghost === on) return;
+    this.ghost = on;
+    const m = on ? MASK.GHOST : MASK.CAR;
+    for (const s of this.shapes) s.shape.filterMembershipMask = m;
+    if (this.body.shape) this.body.shape.filterMembershipMask = m;
+  }
+
   private makeBox(pos: Vector3, ext: Vector3, key: string, collide = MASK.WALL | MASK.PROPS | MASK.PARTS | MASK.GROUND | MASK.CAR): PhysicsShape {
     const s = new PhysicsShapeBox(Vector3.Zero(), Quaternion.Identity(), ext, this.scene);
     s.material = { friction: key === 'floor' ? 0.32 : 0.45, restitution: 0.12 };
@@ -189,7 +191,7 @@ export class Vehicle {
   private rebuildShape() {
     const c = new PhysicsShapeContainer(this.scene);
     for (const s of this.shapes) if (!this.detached.has(s.key)) c.addChild(s.shape, s.pos, Quaternion.Identity());
-    c.filterMembershipMask = MASK.CAR;
+    c.filterMembershipMask = this.ghost ? MASK.GHOST : MASK.CAR;
     const old = this.body.shape;
     const lv = this.body.getLinearVelocity(), av = this.body.getAngularVelocity();
     this.body.shape = c;
@@ -204,6 +206,7 @@ export class Vehicle {
   }
 
   reset(pos: Vector3, heading: number, speed = 0, keepDamage = false) {
+    this.setGhost(false);
     if (!keepDamage) {
       for (const l of this.looseBodies) l.body?.dispose();
       this.looseBodies = [];
@@ -226,7 +229,7 @@ export class Vehicle {
     this.body.setAngularVelocity(Vector3.Zero());
     for (const w of this.wheels) { w.omega = speed / w.R; if (!keepDamage) w.attached = true; w.comp = 0.016; w.brakeScale = 1; }
     this.gear = speed > 0 ? this.gearFor(speed) : 1; this.reverse = false; this.steer = 0;
-    this.ers = 1; this.boost = this.boostOn = false; this.pitLimiter = false; this.neutral = false;
+    this.pitLimiter = false; this.neutral = false;
     this.tyreT = [70, 70, 70, 70];
     this.velHist = [];
     this.lastImpactT = -1;
@@ -343,12 +346,7 @@ export class Vehicle {
       if ((roadRpm(this.gear) > UPSHIFT_RPM || this.rpm > REV_LIMIT - 100) && this.gear < 8 && !spinning) { this.gear++; this.shiftTimer = 0.03; }
       else if (this.gear > 1 && roadRpm(this.gear - 1) < (throttle > 0.3 ? DOWNSHIFT_RPM - 1000 : DOWNSHIFT_RPM) && !clutchSlip) { this.gear--; this.shiftTimer = 0.05; }
     }
-    // overtake boost: extra power while the battery lasts; braking (and a little lifting off) charges it back up
-    this.boostOn = this.boost && this.ers > 0 && throttle > 0.3 && !this.reverse && !this.neutral && this.fwdSpeed > 3;
-    if (this.boostOn) this.ers = Math.max(0, this.ers - dt / ERS_SECS);
-    else if (brake > 0.05 && this.fwdSpeed > 8) this.ers = Math.min(1, this.ers + dt * brake / 14);
-    else if (throttle < 0.05 && this.fwdSpeed > 20) this.ers = Math.min(1, this.ers + dt / 90);
-    let tEng = this.powerMul * (1 - 0.35 * this.bodyDamage) * Math.min(this.boostOn ? 760 : 640, (P_MAX + (this.boostOn ? ERS_KW * 1000 : 0)) / Math.max(engOmega, 400));
+    let tEng = this.powerMul * (1 - 0.35 * this.bodyDamage) * Math.min(640, P_MAX / Math.max(engOmega, 400));
     // the rev limiter: power fades out over the last 200 rpm, so 8th gear holds the car at 360 km/h
     tEng *= Math.max(0, Math.min(1, (REV_LIMIT - this.rpm) / 200));
     let driveT = tEng * throttle * ratio * 0.93;
