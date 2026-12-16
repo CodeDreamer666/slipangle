@@ -12,7 +12,13 @@ import type { BodyDents } from './dent';
 const BODY_HIT_FREE = 3, BODY_PER_DV = 0.03;
 export const MASK = { CAR: 1, PARTS: 2, WALL: 4, PROPS: 8, GROUND: 16, GHOST: 32 };
 
-export interface Inputs { throttle: number; brake: number; steer: number; noReverse?: boolean; }
+export interface Inputs { throttle: number; brake: number; steer: number; noReverse?: boolean;
+  /** Gas and brake held together while steering: slide the car through the bend (see Vehicle.driftAmt). */
+  drift?: boolean; }
+/** Drift: how much more sideways pull than the tyres' grip a full drift gives, and the speed it costs (m/s²). */
+/** Front wheel lock (rad) at speed v: it shrinks as speed rises. The computer drivers use the same sum. */
+export const steerLock = (v: number) => 0.34 / (1 + v * 0.045) + 0.035;
+export const DRIFT_GAIN = 1.3, DRIFT_SCRUB = 1.0, DRIFT_MIN = 14;
 export interface Aids { steering: boolean; abs: boolean; tc: boolean; }
 
 const RHO = 1.225;
@@ -95,6 +101,9 @@ export class Vehicle {
   onBodyDamage: ((level: number) => void) | null = null;
   private hitAcc = 0; private hitPeak = 0;
   private rDes = 0;
+  /** 0..1: how far into a drift the car is. While drifting the tyres let go and the car follows a tighter arc than
+   *  grip allows, nose turned in by up to about 17 degrees, losing a little speed instead of braking hard. */
+  driftAmt = 0; private driftDir = 0;
   // --- the steering wheel's controls (player car) ---
   /** Front share of the braking force, like the BB dial on a real wheel (0.52 to 0.66). */
   brakeBias = BIAS_DEF;
@@ -293,13 +302,21 @@ export class Vehicle {
 
     // ---------------- input processing & aids ----------------
     let throttle = inp.throttle, brake = inp.brake;
+    const vFwd0 = Math.max(0, this.fwdSpeed);
+    const wantDrift = !!inp.drift && vFwd0 > DRIFT_MIN && Math.abs(inp.steer) > 0.2 && !this.reverse && !this.pitLimiter
+      && this.wheels.some(x => x.attached && x.contact);
+    if (wantDrift && this.driftAmt < 0.05) this.driftDir = Math.sign(inp.steer);
+    const driftOn = wantDrift && Math.sign(inp.steer) === this.driftDir;
+    this.driftAmt = driftOn ? Math.min(1, this.driftAmt + dt * 5) : Math.max(0, this.driftAmt - dt * 4);
+    if (driftOn) { throttle = Math.min(throttle, 0.5); brake = 0; }       // the slide itself does the slowing
+    else if (throttle > 0.05 && brake > 0.05 && !this.reverse) throttle = 0;  // gas and brake without a drift: the brake wins
     // pit limiter: no power above the limit, and fading in just below it so the speed settles there
     if (this.pitLimiter) throttle = Math.min(throttle, Math.max(0, (PIT_KMH / 3.6 - this.fwdSpeed) * 0.8));
     if (this.reverse) { const t = throttle; throttle = brake; brake = t; if (inp.throttle > 0.1 && Math.abs(this.fwdSpeed) < 1) this.reverse = false; }
     else if (!inp.noReverse && inp.brake > 0.5 && inp.throttle < 0.1 && Math.abs(this.fwdSpeed) < 0.6) { this.revHold += dt; if (this.revHold > 0.35) this.reverse = true; }
     else this.revHold = 0;
     const vAbs = Math.max(0, this.fwdSpeed);
-    const maxSteer = 0.34 / (1 + vAbs * 0.045) + 0.035;
+    const maxSteer = steerLock(vAbs);
     let target = inp.steer * maxSteer;
     if (this.arcade) { this.aids.steering = true; this.aids.abs = true; this.aids.tc = true; }
     if (this.aids.steering) {
@@ -468,7 +485,7 @@ export class Vehicle {
         wh.slipK = kappa;
       }
       if (absCut > 0 && brake > 0.1) this.absActive = true;
-      const Fx = sFx / N, Fy = this.dbgNoLat ? 0 : sFy / N;
+      const Fx = sFx / N, Fy = this.dbgNoLat ? 0 : sFy / N * (1 - this.driftAmt); // drifting: the arc is set below
       wh.fx = Fx; wh.fy = Fy;
       // tyre temperature for the screen: heated by the power lost in sliding plus a little rolling, cooled by the air
       const slipP = Math.abs(Fx * (wh.omega * wh.R - vLong)) + Math.abs(Fy * vLat);
@@ -485,7 +502,8 @@ export class Vehicle {
     }
     // Arcade stability: the car may slide a little, but never more than a few degrees and never into a spin. Any
     // sideways speed past that is scrubbed off, and any turn rate past what the driver asks for is taken away.
-    if (this.arcade && anyContact && vAbs > 7 && !this.reverse) {
+    if (this.driftAmt > 0 && anyContact) this.driftStep(dt, inp, driftOn, maxSteer, up, fwd, right);
+    if (this.arcade && anyContact && vAbs > 7 && !this.reverse && this.driftAmt < 0.02) {
       const v2 = body.getLinearVelocity(), w2 = body.getAngularVelocity();   // after this step's tyre forces
       const vr = Vector3.Dot(v2, right), yawRate = Vector3.Dot(w2, up);
       const k = Math.min(1, dt * 7);
@@ -510,6 +528,39 @@ export class Vehicle {
       this.onScrape(Vector3.TransformCoordinates(new Vector3((Math.random() - 0.5) * 0.25, 0.03, z), M), this.scrapeLevel);
     }
     this.airTime = anyContact ? 0 : this.airTime + dt;
+  }
+
+  /** Drift: the car's path bends as the steering asks, up to DRIFT_GAIN times what grip alone allows, while the
+   *  nose is turned into the bend. Once the keys let go, the nose swings back in line with the path before the
+   *  tyres take over again, so the car straightens instead of spinning. */
+  private driftStep(dt: number, inp: Inputs, on: boolean, maxSteer: number, up: Vector3, fwd: Vector3, right: Vector3) {
+    const body = this.body, a = this.driftAmt;
+    const v = body.getLinearVelocity(), w = body.getAngularVelocity();
+    const vUp = Vector3.Dot(v, up);
+    const vh = v.subtract(up.scale(vUp));
+    const s = vh.length();
+    if (s < 3) return;
+    const L = CAR.frontZ - CAR.rearZ, vC = Math.max(4, s);
+    // grip of what the tyres are on: a drift on grass or gravel holds the car no better than driving on it does
+    let sm = 0, sc = 0;
+    for (const wh of this.wheels) if (wh.attached && wh.contact) { sm += (this.arcade ? ARCADE_MU : SURF_MU)[wh.surface]; sc++; }
+    const aGrip = MU0 * this.gripMul * (sc ? sm / sc : 1) * (9.81 + 0.6 * s * s * CLA / MASS);
+    // the turn of the path itself: while the drift fades out the car still follows the wheel at normal grip
+    const gain = on ? DRIFT_GAIN : 1;
+    const omP = inp.steer * Math.min(maxSteer * vC / L * gain, gain * 1.05 * aGrip / vC) * a;
+    // heading against the path: + when the nose points right of where the car is going
+    const vf = Vector3.Dot(vh, fwd), vr = Vector3.Dot(vh, right);
+    const beta = -Math.atan2(vr, Math.max(0.5, vf));
+    const betaT = on ? this.driftDir * 0.3 * a : 0;
+    const yawT = omP + 5 * (betaT - beta);
+    const yaw = Vector3.Dot(w, up);
+    body.setAngularVelocity(w.add(up.scale((yawT - yaw) * Math.min(1, dt * 14))));
+    // turn the velocity along the arc and take off the speed the slide costs
+    const th = omP * dt;
+    const c = Math.cos(th), sn = Math.sin(th);
+    const fx = vh.x * c + vh.z * sn, fz = -vh.x * sn + vh.z * c;   // a turn about +Y, right-handed for +steer
+    const k = Math.max(0, s - DRIFT_SCRUB * a * dt) / s;
+    body.setLinearVelocity(new Vector3(fx * k, 0, fz * k).add(up.scale(vUp)));
   }
 
   private spinFree(wh: Wheel, dt: number, T: number, brake: number) {

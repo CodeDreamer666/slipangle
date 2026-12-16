@@ -1,5 +1,5 @@
 // Keyboard (WASD + arrows) and Gamepad API input with smoothing for keyboard steering.
-export interface InputState { throttle: number; brake: number; steer: number; }
+export interface InputState { throttle: number; brake: number; steer: number; drift?: boolean; }
 
 export class Input {
   private keys = new Set<string>();
@@ -40,8 +40,7 @@ export class Input {
     // and returns to centre even faster
     const rate = (target === 0 || Math.sign(target) !== Math.sign(this.kbSteer) ? 20 : 14) / (1 + speedKmh / 600);
     this.kbSteer += Math.max(-rate * dt, Math.min(rate * dt, target - this.kbSteer));
-    // on the keyboard the brake wins: holding W and S together brakes cleanly instead of fighting the engine
-    if (brk && thr) thr = 0;
+    // W and S together: a drift when steering at speed, otherwise the brake wins (the car decides which)
     let steer = this.kbSteer;
     let back = this.k('KeyB');
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -68,6 +67,7 @@ export class Input {
       break;
     }
     this.lookBack = back;
+    this.state.drift = thr > 0.5 && brk > 0.5 && Math.abs(steer) > 0.2;
     this.state.throttle = thr; this.state.brake = brk; this.state.steer = Math.max(-1, Math.min(1, steer));
   }
   reset() { this.kbSteer = 0; this.keys.clear(); }

@@ -213,6 +213,7 @@ class Game {
       // parts break off less easily when racing; the crash test keeps the full damage
       v.toughness = mode === 'tt' || mode === 'race' ? 1.8 : 1;
       inp.noReverse = mode !== 'tt' && mode !== 'race';
+      inp.drift = false;
       if (mode === 'menu' || mode === 'crashSetup') { inp.throttle = 0; inp.brake = 1; inp.steer = 0; }
       else if (mode === 'crashRun') {
         const pos = this.car.root.position;
@@ -233,7 +234,7 @@ class Game {
         const p = this.car.root.position; const f = Vector3.TransformNormal(Vector3.Forward(), this.car.root.computeWorldMatrix(true));
         this.hint = this.auto.drive(p, f, v.fwdSpeed, this.hint, inp);
       } else if (this.dnf) { inp.throttle = 0; inp.brake = 1; inp.steer = 0; }
-      else { inp.throttle = this.input.state.throttle; inp.brake = this.input.state.brake; inp.steer = this.input.state.steer; }
+      else { inp.throttle = this.input.state.throttle; inp.brake = this.input.state.brake; inp.steer = this.input.state.steer; inp.drift = this.input.state.drift; }
       if (mode === 'race' && this.race) this.race.preStep(FIXED, inp);
       else v.preStep(FIXED, inp);
     });

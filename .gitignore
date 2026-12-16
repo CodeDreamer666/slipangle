@@ -22,3 +22,4 @@ src/generated/
 .bodycrash-test.mjs
 .car-dump.json
 .car-test.mjs
+.drift-test.mjs
