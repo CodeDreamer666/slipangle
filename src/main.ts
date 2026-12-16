@@ -736,6 +736,12 @@ class Game {
       if (code === 'KeyR') { if (mode === 'crashRun' || mode === 'crashDone' || mode === 'replay') this.restart(); } // no reset while driving
       else if (code === 'Escape') { if (mode === 'tt' || mode === 'race' || mode === 'crashRun' || mode === 'crashDone') this.togglePause(); else if (mode === 'crashSetup') this.enterMenu(); }
       else if (code === 'KeyC') this.cycleCam();
+      else if (code === 'KeyM') { // mute or unmute, kept for next time like the Sound switch in Settings
+        this.sound.muted = !this.sound.muted;
+        try { localStorage.setItem('slipangle.mute', this.sound.muted ? '1' : '0'); } catch { /* storage blocked */ }
+        const snd = document.getElementById('optSound') as HTMLInputElement | null; if (snd) snd.checked = !this.sound.muted;
+        this.flash(this.sound.muted ? 'Sound off. Press M to turn it back on.' : 'Sound on', 2);
+      }
       else if (code === 'Enter' && (mode === 'crashSetup')) this.launch();
     };
     setupTouch(this.input);
