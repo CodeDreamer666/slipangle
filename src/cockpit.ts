@@ -135,6 +135,10 @@ export class Cockpit {
     const scr = add(MeshBuilder.CreatePlane('ckLcd', { width: 0.152, height: 0.0855 }, scene), sm);
     scr.position.set(0, 0.008, FACE_Z - 0.0055);
     this.leds = new DynamicTexture('ckLeds', { width: 256, height: 16 }, scene, false);
+    // upload both textures once now: a dynamic texture counts as not ready until its first upload, and the game waits
+    // for every material to be ready before it opens, even while the wheel is hidden
+    this.screen.getContext().fillRect(0, 0, SW, SH); this.screen.update();
+    this.leds.getContext().clearRect(0, 0, 256, 16); this.leds.update();
     const lm = new PBRMaterial('ckLedMat', scene); lm.unlit = true; lm.albedoTexture = this.leds;
     const ledStrip = add(MeshBuilder.CreatePlane('ckLedStrip', { width: 0.13, height: 0.0085 }, scene), lm);
     ledStrip.position.set(0, 0.064, FACE_Z - 0.0085);

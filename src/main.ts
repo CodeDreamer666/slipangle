@@ -95,7 +95,13 @@ async function boot() {
   const game = new Game(scene, env, T, car, { smokeTex, sparkTex, concreteN: tex.concreteN });
   (window as any).__tris = triangleCount(car.allMeshes);
   setProgress(0.85, 'Compiling shaders…');
-  await scene.whenReadyAsync();
+  // wait for the shaders, but never longer than 12 s: a part that is not ready by then still draws once it is, and
+  // the menu must not stay locked behind the loading bar
+  await Promise.race([scene.whenReadyAsync(), new Promise<void>(res => setTimeout(() => {
+    const late = scene.meshes.filter(m => m.subMeshes?.length && !m.isReady(true)).map(m => m.name);
+    console.warn('Opening before everything was ready. Not ready yet:', late.join(', ') || '(no meshes)');
+    res();
+  }, 12000))]);
   setProgress(1, 'Ready');
   ready = true;
   $('loading').style.opacity = '0';
