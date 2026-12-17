@@ -22,6 +22,5 @@ src/generated/
 .bodycrash-test.mjs
 .car-dump.json
 .car-test.mjs
-.drift-test.mjs
 .base-race-test.mjs
 .controls-test.mjs

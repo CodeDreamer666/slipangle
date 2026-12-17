@@ -2,7 +2,7 @@
 // race test (tools/race-test.ts) runs exactly this code.
 import { Vector3, Quaternion } from '@babylonjs/core';
 import { Track, ROAD_HALF, KERB_W } from './track';
-import { Vehicle, Inputs, DRIFT_GAIN, DRIFT_MIN, steerLock } from './vehicle';
+import { Vehicle, Inputs, steerLock } from './vehicle';
 import { CAR } from './carModel';
 import { Driver } from './teams';
 
@@ -21,9 +21,6 @@ const ALAT = Number((globalThis as any).process?.env?.AI_ALAT) || 31;
 const latV = (k: number, mu: number) => k < 1e-6 ? 97 : Math.sqrt(ALAT * Math.min(1, mu / 1.84) / k);
 const aidV = (k: number) => { const den = k - AID_MU * AID_KA; return den <= 1e-6 ? 97 : Math.sqrt(AID_MU * G / den); };
 
-// slow bends tighter than this (radius under about 65 m) are taken in a drift: gas and brake together while steering
-export const DRIFT_K = 1 / 65;
-const DRIFT_V = Math.sqrt(DRIFT_GAIN * 0.95);   // a drift holds about DRIFT_GAIN times the sideways pull: this much more speed
 
 const wrap = (x: number, L: number) => { x %= L; if (x > L / 2) x -= L; if (x < -L / 2) x += L; return x; };
 const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
@@ -90,7 +87,7 @@ export class RacingLine {
     return this.lat[i] + (this.lat[j] - this.lat[i]) * t;
   }
   /** Speed the car can hold on the line at each point, for a driver using `mu` of grip. */
-  profile(mu: number, brakeMu: number, accel = true, drift = true): Float32Array {
+  profile(mu: number, brakeMu: number, accel = true): Float32Array {
     const T = this.T, n = T.n; const v = new Float32Array(n);
     const ds = new Float32Array(n);
     for (let i = 0; i < n; i++) {
@@ -103,7 +100,6 @@ export class RacingLine {
       let k = 0; for (let j = -2; j <= 2; j++) k = Math.max(k, Math.abs(this.k[(i + j + n) % n]));
       const den = k - mu * KA;
       v[i] = Math.min(den <= 1e-6 ? 97 : Math.min(97, Math.sqrt(mu * G / den)), aidV(k) * Math.sqrt(Math.min(1, mu / 1.84)), latV(k, mu));
-      if (drift && k > DRIFT_K && v[i] * DRIFT_V > DRIFT_MIN + 2) v[i] *= DRIFT_V;   // drifted, so a bit quicker
     }
     // braking pass (backwards): grip left over from cornering, plus drag
     for (let pass = 0; pass < 2; pass++) for (let s = 2 * n - 1; s >= 0; s--) {
@@ -150,7 +146,6 @@ export interface RaceCar {
 export class AIDriver {
   prof: Float32Array;
   brk: Float32Array;
-  profG: Float32Array; brkG: Float32Array;   // the same without drifting, for when traffic rules a drift out            // the same speeds without the engine limit: how fast I may go if a tow pulls me faster
   off = 0; offTarget = 0;       // lateral shift from the racing line (m, + = left)
   passing: RaceCar | null = null;   // the car I am attacking
   passSide = 1; moving = false; switched = false;   // which side I go for, whether I have pulled out, cut back once
@@ -161,7 +156,6 @@ export class AIDriver {
   forceOff: number | null = null; // tests only: drive a fixed distance off the racing line
   react: number;
   vary = 1;
-  drifting = false;             // taking this bend in a drift
   private varyT = 0;
   constructor(public line: RacingLine, public pace: number, seed: number) {
     // grip the driver dares to use: a top driver gets right to the car's limit, slower ones leave a margin
@@ -173,8 +167,6 @@ export class AIDriver {
     this.brakeMu *= 0.96 + ((f * 7.31) % 1) * 0.05;
     this.prof = line.profile(this.mu, this.brakeMu);
     this.brk = line.profile(this.mu, this.brakeMu, false);
-    this.profG = line.profile(this.mu, this.brakeMu, true, false);
-    this.brkG = line.profile(this.mu, this.brakeMu, false, false);
   }
   /** Tyre and weather grip for this race (1 = medium tyre, dry): the driver uses the same share of the grip there is. */
   setGrip(g: number) {
@@ -182,8 +174,6 @@ export class AIDriver {
     this.mu *= g; this.brakeMu *= g;
     this.prof = this.line.profile(this.mu, this.brakeMu);
     this.brk = this.line.profile(this.mu, this.brakeMu, false);
-    this.profG = this.line.profile(this.mu, this.brakeMu, true, false);
-    this.brkG = this.line.profile(this.mu, this.brakeMu, false, false);
   }
 
   profAt(d: number, prof = this.prof): number {
@@ -349,10 +339,7 @@ export class AIDriver {
     // ---------------- speed ----------------
     const look = spd * 0.12 + 2;
     // in a tow go as fast as the next braking point allows; out of it, keep any speed the tow gave until then
-    // no drifting into a car just ahead or beside me, or in the first-lap pack (first 50 s): then plan the bends at grip speed
-    const crowded = (!!block && blockGap < 30) || lo > -LANE_W || hi < LANE_W || time < 50;
-    const useDrift = this.drifting || !crowded;
-    const pf = useDrift ? this.prof : this.profG, bf = useDrift ? this.brk : this.brkG;
+    const pf = this.prof, bf = this.brk;
     const vBrk = this.profAt(me.d + look, bf);
     let vT = (me.v.tow < 0.97 ? vBrk : Math.max(this.profAt(me.d + look, pf), Math.min(spd, vBrk))) * this.vary;
     if (Math.abs(this.off) > 0.3 || Math.abs(this.offTarget) > 0.3) vT = Math.min(vT, this.pathSpeed(me, spd));
@@ -373,10 +360,8 @@ export class AIDriver {
     const tx = s.x - s.tz * latT, tz = s.z + s.tx * latT;
     const p = me.v.vis.root.position;
     const dx = tx - p.x, dz = tz - p.z; const dist = Math.max(2, Math.hypot(dx, dz));
-    // in a drift the nose points into the bend, so aim along the way the car is actually going
     const vel = me.v.body.getLinearVelocity();
-    const aimH = me.v.driftAmt > 0.05 && spd > 5 ? Math.atan2(vel.x, vel.z) : me.heading;
-    const alpha = wrap(Math.atan2(dx, dz) - aimH, Math.PI * 2);
+    const alpha = wrap(Math.atan2(dx, dz) - me.heading, Math.PI * 2);
     const kappa = 2 * Math.sin(alpha) / dist;          // path curvature that reaches the target point
     const vC = Math.max(4, spd);
     const Lw = CAR.frontZ - CAR.rearZ;
@@ -384,28 +369,17 @@ export class AIDriver {
     const aMax = 1.05 * 1.75 * (G + 0.6 * spd * spd * 4.6 / 800);
     // steering help (on for the AI) turns the stick into a yaw-rate request; below ~50 km/h it is a plain wheel angle
     const blend = clamp((spd - 6) / 8, 0, 1);
-    // ---------------- drift: slow bends are taken sliding, gas and brake held together ----------------
-    let kAhead = 0;
-    for (let sd = 0; sd <= look + 6; sd += 2) kAhead = Math.max(kAhead, Math.abs(this.line.k[T.sample(me.d + sd).i]));
-    // a drift can hardly slow the car, so only drift where no more braking is needed in the next stretch
-    let vAhead = vT;
-    for (let sd = 0; sd <= 30; sd += 5) vAhead = Math.min(vAhead, this.profAt(me.d + look + sd, pf) * this.vary);
-    const eNow = vAhead - spd;
-    if (this.drifting) this.drifting = kAhead > DRIFT_K * 0.85 && spd > DRIFT_MIN && !offRoad && hErr < 0.8 && eNow > -3;
-    else this.drifting = kAhead > DRIFT_K && spd > DRIFT_MIN + 1 && !offRoad && hErr < 0.5 && eNow > -1 && !crowded;
-    const dGain = this.drifting ? DRIFT_GAIN * Math.max(0.4, me.v.driftAmt) : 1;
-    const stHigh = kappa * vC / (dGain * Math.min(maxSteer * vC / Lw, aMax / vC));
+    const stHigh = kappa * vC / Math.min(maxSteer * vC / Lw, aMax / vC);
     const stLow = Math.atan(kappa * Lw) / maxSteer;
     out.steer = clamp(stLow + (stHigh - stLow) * blend, -1, 1);
 
-    this.dbg = `off=${this.off.toFixed(1)} offT=${this.offTarget.toFixed(1)} line=${lineHere.toFixed(1)} vT=${(vT * 3.6).toFixed(0)} prof=${(this.profAt(me.d + look) * 3.6).toFixed(0)} cap=${(vCap * 3.6).toFixed(0)} lo=${lo.toFixed(1)} hi=${hi.toFixed(1)} pass=${this.passing?.driver.code ?? '-'}${this.moving ? (this.passSide > 0 ? 'L' : 'R') : ''} def=${(time - this.lastDefend).toFixed(1)} drift=${this.drifting ? 1 : 0}`;
+    this.dbg = `off=${this.off.toFixed(1)} offT=${this.offTarget.toFixed(1)} line=${lineHere.toFixed(1)} vT=${(vT * 3.6).toFixed(0)} prof=${(this.profAt(me.d + look) * 3.6).toFixed(0)} cap=${(vCap * 3.6).toFixed(0)} lo=${lo.toFixed(1)} hi=${hi.toFixed(1)} pass=${this.passing?.driver.code ?? '-'}${this.moving ? (this.passSide > 0 ? 'L' : 'R') : ''} def=${(time - this.lastDefend).toFixed(1)}`;
     const e = vT - spd;
     if (e > 0) { out.throttle = clamp(0.35 + e * 0.5, 0, 1); out.brake = 0; }
     else { out.throttle = e > -1 ? clamp(0.3 + e * 0.3, 0, 1) : 0; out.brake = e < -0.6 ? clamp(-e * 0.22, 0, 1) : 0; }
     // catching a slide: the car is moving in a different direction from where it points. Ease off the throttle and the
     // brakes so the tyres can grip again, and steer along the direction of travel
-    if (this.drifting) { out.drift = true; out.throttle = 1; out.brake = 1; }   // the car keeps the drift on part throttle
-    else if (spd > 10 && me.v.driftAmt < 0.05) {
+    if (spd > 10) {
       const slip = wrap(Math.atan2(vel.x, vel.z) - me.heading, Math.PI * 2);
       if (Math.abs(slip) > 0.14) {
         out.throttle = Math.min(out.throttle, Math.abs(slip) > 0.25 ? 0 : 0.2);
@@ -499,9 +473,8 @@ export class Race {
     for (const c of this.cars) {
       const inp = this.inputs[c.idx];
       if (c.out) c.v.setGhost(true);
-      inp.drift = false;
       if (!racing || c.out) { inp.throttle = 0; inp.brake = 1; inp.steer = 0; inp.noReverse = true; }
-      else if (!c.ai) { inp.throttle = playerInput.throttle; inp.brake = playerInput.brake; inp.steer = playerInput.steer; inp.noReverse = playerInput.noReverse; inp.drift = playerInput.drift; }
+      else if (!c.ai) { inp.throttle = playerInput.throttle; inp.brake = playerInput.brake; inp.steer = playerInput.steer; inp.noReverse = playerInput.noReverse; }
       else if (this.time < c.ai.react) { inp.throttle = 0; inp.brake = 1; inp.steer = 0; }
       else if (c.finished && this.time - c.finishT > 1) { c.ai.drive(c, this.cars, this.time, dt, inp); inp.throttle = Math.min(inp.throttle, c.spd > 40 ? 0 : 0.5); }
       else c.ai.drive(c, this.cars, this.time, dt, inp);

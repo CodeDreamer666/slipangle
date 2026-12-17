@@ -55,7 +55,7 @@ function lap(pace: number) {
     key('KeyA', want.steer < -0.25); key('KeyD', want.steer > 0.25);
     key('KeyW', holdW ? want.throttle > 0.3 || want.brake > 0.05 : want.throttle > 0.3 && want.brake === 0); key('KeyS', want.brake > 0.05 || (car.fwdSpeed < 0.5 && false));
     input.update(FIXED, car.speed * 3.6);
-    inp.throttle = input.state.throttle; inp.brake = input.state.brake; inp.steer = input.state.steer; inp.drift = input.state.drift;
+    inp.throttle = input.state.throttle; inp.brake = input.state.brake; inp.steer = input.state.steer;
     car.preStep(FIXED, inp); pe._step(FIXED); car.postStep(FIXED); t += FIXED;
     if (car.scrapeLevel > 0) { scr += FIXED; scrMinV = Math.min(scrMinV, car.speed * 3.6); if (!wasScr) bursts++; } wasScr = car.scrapeLevel > 0;
     minPlank = Math.min(minPlank, Vector3.TransformCoordinates(new Vector3(0, 0.06, -0.3), M).y);

@@ -1,6 +1,6 @@
 // Headless controls test (npm run controls): the player's car (arcade) driven through the real keyboard Input class
 // with timed key presses, to measure how the controls feel: how small a quick tap is, how fast a held key turns the
-// car, whether a quick gas-to-brake change still brakes, and how calm a left-right slalom stays.
+// car, whether a gas-to-brake change brakes, and how calm a left-right slalom stays.
 import { NullEngine, Scene, Vector3, Mesh, TransformNode, HavokPlugin, PhysicsBody, PhysicsMotionType, PhysicsShapeBox, Quaternion } from '@babylonjs/core';
 import HavokPhysics from '@babylonjs/havok';
 import fs from 'node:fs';
@@ -41,13 +41,13 @@ function drive(kmh: number, plan: [number, string[]][], seconds: number) {
   const inp: Inputs = { throttle: 0, brake: 0, steer: 0 };
   for (let k = 0; k < 30; k++) { car.preStep(FIXED, inp); pe._step(FIXED); car.postStep(FIXED); }
   const h0 = heading();
-  let maxYaw = 0, maxSlip = 0, maxDrift = 0, yawFlips = 0, lastYawSign = 0, t5 = -1, maxYawJerk = 0, prevYaw = 0;
+  let maxYaw = 0, maxSlip = 0, yawFlips = 0, lastYawSign = 0, t5 = -1, maxYawJerk = 0, prevYaw = 0;
   let pi = 0;
   for (let k = 0; k < seconds * 120; k++) {
     const t = k / 120;
     while (pi < plan.length && plan[pi][0] <= t + 1e-9) { press(plan[pi][1]); pi++; }
     input.update(FIXED, car.speed * 3.6);
-    inp.throttle = input.state.throttle; inp.brake = input.state.brake; inp.steer = input.state.steer; inp.drift = input.state.drift;
+    inp.throttle = input.state.throttle; inp.brake = input.state.brake; inp.steer = input.state.steer;
     car.preStep(FIXED, inp); pe._step(FIXED); car.postStep(FIXED);
     const yaw = car.body.getAngularVelocity().y;
     maxYaw = Math.max(maxYaw, Math.abs(yaw));
@@ -55,10 +55,9 @@ function drive(kmh: number, plan: [number, string[]][], seconds: number) {
     if (Math.abs(yaw) > 0.05) { const s = Math.sign(yaw); if (lastYawSign && s !== lastYawSign) yawFlips++; lastYawSign = s; }
     const v = car.body.getLinearVelocity();
     if (car.speed > 5) maxSlip = Math.max(maxSlip, Math.abs(Math.atan2(Math.sin(heading() - Math.atan2(v.x, v.z)), Math.cos(heading() - Math.atan2(v.x, v.z)))));
-    maxDrift = Math.max(maxDrift, car.driftAmt);
     if (t5 < 0 && Math.abs(heading() - h0) > 5 * Math.PI / 180) t5 = t + FIXED;
   }
-  return { turned: deg(heading() - h0), kmh: car.speed * 3.6, maxYaw: deg(maxYaw), maxSlip: deg(maxSlip), maxDrift, yawFlips, t5, yawJerk: deg(maxYawJerk) };
+  return { turned: deg(heading() - h0), kmh: car.speed * 3.6, maxYaw: deg(maxYaw), maxSlip: deg(maxSlip), yawFlips, t5, yawJerk: deg(maxYawJerk) };
 }
 
 const f0 = (x: number) => x.toFixed(0), f1 = (x: number) => x.toFixed(1), f2 = (x: number) => x.toFixed(2);
@@ -75,12 +74,12 @@ for (const kmh of [60, 120, 200, 280]) {
 console.log('Gas to brake into a right-hand bend at 220 km/h: W+D, then S pressed while W is still held for a short moment.');
 for (const overlap of [0.1, 0.2]) {
   const r = drive(220, [[0, ['KeyW', 'KeyD']], [0.3, ['KeyW', 'KeyS', 'KeyD']], [0.3 + overlap, ['KeyS', 'KeyD']]], 1.5);
-  console.log(`  W and S overlap ${overlap.toFixed(2)} s: speed after 1.5 s ${f0(r.kmh)} km/h, drift reached ${f2(r.maxDrift)} (0 = no drift)`);
+  console.log(`  W and S overlap ${overlap.toFixed(2)} s: speed after 1.5 s ${f0(r.kmh)} km/h, widest slide ${f1(r.maxSlip)} deg`);
 }
-console.log('Drift on purpose at 160 km/h (W+D, then the drift keys held for 1 s).');
-for (const [name, keys] of [['W+S+D', ['KeyW', 'KeyS', 'KeyD']], ['W+Space+D', ['KeyW', 'Space', 'KeyD']]] as [string, string[]][]) {
-  const r = drive(160, [[0, ['KeyW', 'KeyD']], [0.2, keys], [1.2, ['KeyW']]], 2.4);
-  console.log(`  ${name}: drift reached ${f2(r.maxDrift)}, widest slide ${f0(r.maxSlip)} deg, turned ${f0(Math.abs(r.turned))} deg, ${f0(r.kmh)} km/h at the end`);
+console.log('W, S and D held together at 160 km/h for 1.5 s: the brake wins, no slide.');
+{
+  const r = drive(160, [[0, ['KeyW', 'KeyS', 'KeyD']]], 1.5);
+  console.log(`  ${f0(r.kmh)} km/h at the end, widest slide ${f1(r.maxSlip)} deg, turned ${f0(Math.abs(r.turned))} deg`);
 }
 console.log('Slalom at 150 km/h: A and D in turn every 0.35 s for 2.8 s, then hands off.');
 {
