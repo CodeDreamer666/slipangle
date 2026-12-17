@@ -313,9 +313,8 @@ class Game {
       const yawRate = Vector3.Dot(v.body.getAngularVelocity(), up);
       this.cam.update(target, v.speed, dt, false, { gLat: v.gLat, gLong: v.gLong, yawRate });
     }
-    // the cockpit view sits high, so the 3D steering wheel stays out of sight; speed and gear
-    // are in the corner of the screen instead
-    this.cockpit.update(v, false, dt);
+    // first person: the driver's steering wheel, hands and arms are drawn in front of the eyes
+    this.cockpit.update(v, this.camMode !== 'tv' && mode !== 'replay' && this.cam.inCockpit, dt);
     // heat haze behind the car (High)
     if (this.fx.haze) {
       const ex = Vector3.TransformCoordinates(new Vector3(0, 1.05, -2.55), target.getWorldMatrix());
@@ -751,10 +750,10 @@ class Game {
     });
   }
   cycleCam() {
-    const order: ('cockpit' | 'chase' | 'far' | 'tcam' | 'tv')[] = mode === 'tt' || mode === 'race' ? ['cockpit', 'chase', 'far', 'tcam'] : ['tv', 'cockpit', 'chase', 'far', 'tcam'];
+    const order: ('cockpit' | 'chase' | 'far' | 'tcam' | 'tv')[] = mode === 'tt' || mode === 'race' ? ['cockpit', 'tcam', 'chase', 'far'] : ['tv', 'cockpit', 'tcam', 'chase', 'far'];
     const i = order.indexOf(this.camMode as any);
     this.camMode = order[(i + 1) % order.length];
-    const names = { cockpit: 'Cockpit view', chase: 'Chase view', far: 'Far chase view', tcam: 'T-cam', tv: 'TV camera' };
+    const names = { cockpit: 'Cockpit view (driver’s eyes)', chase: 'Chase view', far: 'Far chase view', tcam: 'T-cam (on top of the car)', tv: 'TV camera' };
     this.flash(names[this.camMode], 1.2);
     if (this.camMode !== 'tv') {
       this.cam.mode = this.camMode; this.cam.snap(this.car.root);

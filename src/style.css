@@ -317,9 +317,9 @@ html, body { touch-action: manipulation; overscroll-behavior: none; }
 #tGas { right: var(--pad-r); bottom: var(--pad-b); width: var(--gas-w); height: min(96px, 26vh); font-size: 18px; font-weight: 800; background: rgba(229, 32, 43, 0.8); border-color: rgba(255, 255, 255, 0.55); }
 #tGas.on { background: #fff; color: var(--red); }
 #tBrake { right: calc(var(--pad-r) + var(--gas-w) + 8px); bottom: var(--pad-b); width: min(70px, 10vw); height: min(70px, 19vh); }
-#tTop { position: absolute; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); pointer-events: none; }
+#tTop { display: flex; gap: 8px; position: absolute; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); pointer-events: none; }
 #tTop .tbtn { position: static; width: 44px; height: 36px; border-width: 1px; border-color: rgba(255, 255, 255, 0.35); border-radius: 8px; background: var(--glass); }
-#tPause svg { width: 16px; height: 16px; fill: #fff; }
+#tPause svg, #tCam svg { width: 16px; height: 16px; fill: #fff; }
 #tPause.on svg { fill: #15171b; }
 
 /* on a touch screen the dash sits at the bottom middle, between the thumbs, and the G readout goes */

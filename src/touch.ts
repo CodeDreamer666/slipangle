@@ -89,6 +89,7 @@ export function setupTouch(input: Input) {
   hold($('tGas'), input, 'ArrowUp');
   hold($('tBrake'), input, 'ArrowDown');
   tap($('tPause'), input, 'Escape');
+  tap($('tCam'), input, 'KeyC');   // the same as the C key: driver's eyes, T-cam, chase, far chase
   // every tap on a phone or tablet asks for full screen and landscape again, so leaving full screen by accident
   // comes back on the next tap (browsers only allow this from a tap, never on their own)
   addEventListener('pointerup', e => { if (e.pointerType !== 'mouse' && document.body.classList.contains('touch')) goFullscreen(); }, { capture: true });
