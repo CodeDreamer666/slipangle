@@ -3,10 +3,10 @@ export interface Team { name: string; primary: string; secondary: string; }
 export interface Driver { name: string; code: string; num: number; team: number; pace: number; }
 
 export const TEAMS: Team[] = [
-  { name: 'Kestrel', primary: '#0b1630', secondary: '#19d3e8' },   // the player's team (same livery as the player car)
+  { name: 'Kestrel', primary: '#e5202b', secondary: '#f4f6f8' },   // the player's team (same livery as the player car)
   { name: 'Halvorsen', primary: '#0f5a3c', secondary: '#b8f23a' },
   { name: 'Orbita', primary: '#5b2bd6', secondary: '#f2f2f5' },
-  { name: 'Meridian', primary: '#a3122a', secondary: '#e8b923' },
+  { name: 'Meridian', primary: '#0b1630', secondary: '#19d3e8' },
   { name: 'Northwind', primary: '#e9eef3', secondary: '#2d6fb8' },
   { name: 'Cascade', primary: '#0e8f8a', secondary: '#ff7a59' },
   { name: 'Talvik', primary: '#15171b', secondary: '#f2d200' },

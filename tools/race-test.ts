@@ -56,6 +56,7 @@ if (!process.argv.includes('race')) {
     const lapEnds: number[] = [];
     while (r.time < 2.5 * T.length / 50 + 20 && !c.finished) {
       r.preStep(FIXED, { throttle: 0, brake: 0, steer: 0 }); pe._step(FIXED); r.postStep(FIXED);
+      if (process.env.D0 && c.d > Number(process.env.D0) && c.d < Number(process.env.D1) && Math.round(r.time * 120) % 12 === 0) console.log(`  t=${r.time.toFixed(2)} d=${c.d.toFixed(0)} lat=${c.lat.toFixed(1)} v=${(c.spd * 3.6).toFixed(0)} in=${r.inputs[c.idx].throttle.toFixed(2)}/${r.inputs[c.idx].brake.toFixed(2)}/${r.inputs[c.idx].steer.toFixed(2)} ${c.ai!.dbg}`);
       if (Math.abs(c.lat) > ROAD_HALF + KERB_W) off += FIXED;
       if (Math.abs(c.lat) > maxLat) { maxLat = Math.abs(c.lat); worstD = c.d; worstV = c.spd; }
       if (c.lapsDone > lapEnds.length) lapEnds.push(r.time);

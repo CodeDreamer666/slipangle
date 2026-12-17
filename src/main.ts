@@ -95,7 +95,13 @@ async function boot() {
   const game = new Game(scene, env, T, car, { smokeTex, sparkTex, concreteN: tex.concreteN });
   (window as any).__tris = triangleCount(car.allMeshes);
   setProgress(0.85, 'Compiling shaders…');
-  await scene.whenReadyAsync();
+  // wait for the shaders, but never longer than 12 s: a part that is not ready by then still draws once it is, and
+  // the menu must not stay locked behind the loading bar
+  await Promise.race([scene.whenReadyAsync(), new Promise<void>(res => setTimeout(() => {
+    const late = scene.meshes.filter(m => m.subMeshes?.length && !m.isReady(true)).map(m => m.name);
+    console.warn('Opening before everything was ready. Not ready yet:', late.join(', ') || '(no meshes)');
+    res();
+  }, 12000))]);
   setProgress(1, 'Ready');
   ready = true;
   $('loading').style.opacity = '0';
@@ -207,6 +213,7 @@ class Game {
       // parts break off less easily when racing; the crash test keeps the full damage
       v.toughness = mode === 'tt' || mode === 'race' ? 1.8 : 1;
       inp.noReverse = mode !== 'tt' && mode !== 'race';
+      inp.drift = false;
       if (mode === 'menu' || mode === 'crashSetup') { inp.throttle = 0; inp.brake = 1; inp.steer = 0; }
       else if (mode === 'crashRun') {
         const pos = this.car.root.position;
@@ -227,7 +234,7 @@ class Game {
         const p = this.car.root.position; const f = Vector3.TransformNormal(Vector3.Forward(), this.car.root.computeWorldMatrix(true));
         this.hint = this.auto.drive(p, f, v.fwdSpeed, this.hint, inp);
       } else if (this.dnf) { inp.throttle = 0; inp.brake = 1; inp.steer = 0; }
-      else { inp.throttle = this.input.state.throttle; inp.brake = this.input.state.brake; inp.steer = this.input.state.steer; }
+      else { inp.throttle = this.input.state.throttle; inp.brake = this.input.state.brake; inp.steer = this.input.state.steer; inp.drift = this.input.state.drift; }
       if (mode === 'race' && this.race) this.race.preStep(FIXED, inp);
       else v.preStep(FIXED, inp);
     });
@@ -307,7 +314,9 @@ class Game {
       const yawRate = Vector3.Dot(v.body.getAngularVelocity(), up);
       this.cam.update(target, v.speed, dt, false, { gLat: v.gLat, gLong: v.gLong, yawRate });
     }
-    this.cockpit.update(v, this.camMode !== 'tv' && mode !== 'replay' && this.cam.inCockpit, dt);
+    // the cockpit view now sits higher, over the halo, so the 3D steering wheel stays out of sight; speed and gear
+    // are in the corner of the screen instead
+    this.cockpit.update(v, false, dt);
     // heat haze behind the car (High)
     if (this.fx.haze) {
       const ex = Vector3.TransformCoordinates(new Vector3(0, 1.05, -2.55), target.getWorldMatrix());
@@ -471,7 +480,7 @@ class Game {
     this.fx.clearSkids();
     this.cam.orbit = true; this.cam.orbitAngle = Math.atan2(s.tx, s.tz) + 0.55;
     this.cam.snap(this.car.root);
-    $('bestLine').textContent = isFinite(this.best) ? `Best lap ${fmt(this.best)}` : '';
+    $('bestLine').innerHTML = isFinite(this.best) ? `<span class="lbl">Best lap</span> <span class="num">${fmt(this.best)}</span>` : '';
     this.setWeather('dry');
     const g = this.gp;
     $('gpSub').textContent = g && g.round < g.calendar.length ? `Round ${g.round + 1} of ${g.calendar.length}: ${circuitName(g.calendar[g.round].circuit)}` : '20 real circuits, 2 laps each';
@@ -728,6 +737,12 @@ class Game {
       if (code === 'KeyR') { if (mode === 'crashRun' || mode === 'crashDone' || mode === 'replay') this.restart(); } // no reset while driving
       else if (code === 'Escape') { if (mode === 'tt' || mode === 'race' || mode === 'crashRun' || mode === 'crashDone') this.togglePause(); else if (mode === 'crashSetup') this.enterMenu(); }
       else if (code === 'KeyC') this.cycleCam();
+      else if (code === 'KeyM') { // mute or unmute, kept for next time like the Sound switch in Settings
+        this.sound.muted = !this.sound.muted;
+        try { localStorage.setItem('slipangle.mute', this.sound.muted ? '1' : '0'); } catch { /* storage blocked */ }
+        const snd = document.getElementById('optSound') as HTMLInputElement | null; if (snd) snd.checked = !this.sound.muted;
+        this.flash(this.sound.muted ? 'Sound off. Press M to turn it back on.' : 'Sound on', 2);
+      }
       else if (code === 'Enter' && (mode === 'crashSetup')) this.launch();
     };
     setupTouch(this.input);
@@ -933,7 +948,7 @@ class Game {
     $('lapLbl').textContent = me.out ? 'DNF' : me.finished ? 'Finished' : `Lap ${lap} of ${r.laps}`;
     $('lapTime').textContent = fmt(me.finished ? me.finishT : r.time);
     $('bestLbl').textContent = 'Best'; $('bestTime').textContent = fmt(me.bestLap);
-    $('posVal').textContent = `P${me.pos}`;
+    $('posVal').textContent = `P${me.pos}`; $('posOf').textContent = `of ${r.cars.length} cars`;
     const ahead = r.cars.find(c => c.pos === me.pos - 1);
     const tm = this.cockpit.timing;
     const racing = r.phase !== 'grid' && r.phase !== 'lights' && !me.finished && !me.out;

@@ -51,7 +51,7 @@ function run(name: string, kmh: number, keys: string[], seconds = 1.5, later?: {
   for (let k = 0; k < seconds * 120; k++) {
     if (later && k === Math.round(later.at * 120)) press(later.keys);
     input.update(FIXED, car.speed * 3.6);
-    inp.throttle = input.state.throttle; inp.brake = input.state.brake; inp.steer = input.state.steer;
+    inp.throttle = input.state.throttle; inp.brake = input.state.brake; inp.steer = input.state.steer; inp.drift = input.state.drift;
     car.preStep(FIXED, inp); pe._step(FIXED); car.postStep(FIXED);
     const yaw = car.body.getAngularVelocity().y;
     if (Math.abs(yaw) > Math.abs(maxYaw)) maxYaw = yaw;
