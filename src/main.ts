@@ -314,6 +314,7 @@ class Game {
       this.cam.update(target, v.speed, dt, false, { gLat: v.gLat, gLong: v.gLong, yawRate });
     }
     // first person: the driver's steering wheel, hands and arms are drawn in front of the eyes
+    this.cockpit.steerIn = driving && !paused ? this.inputs.steer : 0;
     this.cockpit.update(v, this.camMode !== 'tv' && mode !== 'replay' && this.cam.inCockpit, dt);
     // heat haze behind the car (High)
     if (this.fx.haze) {

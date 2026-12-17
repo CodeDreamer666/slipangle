@@ -41,8 +41,10 @@ function fmtT(t: number | null): string {
 const WHEEL_POS = new Vector3(0, 0.662, 0.435);
 const WHEEL_TILT = 0.42;        // top of the wheel leans forward so its face looks up at the driver
 const WHEEL_SCALE = 1.3;        // drawn larger than life, so the screen can be read at a glance while driving
-const STEER_RATIO = 5.2;        // steering wheel turn for each radian of front wheel angle
-const MAX_TURN = 1.75;          // about 100 degrees each way, like a real F1 wheel
+/** How far the wheel turns at full input, by speed, like an F1 onboard: about 90 degrees each way in a slow hairpin,
+ *  about 50 at 100 km/h, and under 30 on a fast straight where drivers only make small, smooth inputs. */
+const wheelLock = (kmh: number) => 0.45 + 1.15 * Math.exp(-Math.max(0, kmh - 30) / 75);
+const STEER_W = 13;             // how quickly the wheel follows the input (a spring, so it never snaps)
 const GRIP_X = 0.129;           // grip centre from the middle; the whole wheel is about 28 cm wide
 const FACE_Z = -0.012;          // front face of the carbon body (toward the driver is -z)
 
@@ -79,11 +81,16 @@ export class Cockpit {
   root: TransformNode;
   private spin: TransformNode;
   private wrists: TransformNode[] = [];
-  private elbows = [new Vector3(-0.29, 0.50, 0.10), new Vector3(0.29, 0.50, 0.10)];
+  // elbows low and in by the driver's sides, so the forearms come up from below the view to the gloves
+  private elbows = [new Vector3(-0.25, 0.47, 0.06), new Vector3(0.25, 0.47, 0.06)];
   private arms: Mesh[] = [];
   private screen: DynamicTexture;
   private leds: DynamicTexture;
   private screenT = 0; private last = ''; private lastScreen = '';
+  /** The driver's steering input, -1 to 1 (the game sets it each frame). The wheel follows this, not the front tyres,
+   *  so the steering aids' small corrections at the tyres don't make the wheel twitch in the driver's hands. */
+  steerIn = 0;
+  private turn = 0; private turnV = 0;
   private SW: number; private SH: number;
   private on = true;
   /** Timing shown on the screen; the game keeps this up to date. */
@@ -110,10 +117,11 @@ export class Cockpit {
     const gripBand = mat('ckGripBand', new Color3(0.0, 0.55, 0.65), 0.7);
     const alu = mat('ckAlu', new Color3(0.62, 0.63, 0.66), 0.3, 1);
     const black = mat('ckBlack', new Color3(0.012, 0.012, 0.014), 0.5);
-    // race gloves: dark with a coloured strap and logo patch, matching the car
-    const glove = mat('ckGlove', new Color3(0.045, 0.05, 0.06), 0.85);
-    const gloveAccent = mat('ckGloveAccent', new Color3(0.0, 0.62, 0.74), 0.7);
-    const suit = mat('ckSuit', new Color3(0.035, 0.07, 0.14), 0.8);
+    // race gloves: white fireproof suede with red panels on the backs and a black elastic cuff; red race suit
+    const glove = mat('ckGlove', new Color3(0.70, 0.71, 0.73), 0.9);
+    const gloveAccent = mat('ckGloveAccent', new Color3(0.72, 0.03, 0.04), 0.75);
+    const gloveDark = mat('ckGloveCuff', new Color3(0.03, 0.03, 0.035), 0.9);
+    const suit = mat('ckSuit', new Color3(0.55, 0.02, 0.03), 0.85);
 
     // every wheel and hand part is built around a temporary origin, then all are merged into one mesh on the wheel
     const tmp = new TransformNode('ckTmp', scene);
@@ -162,32 +170,50 @@ export class Cockpit {
       cl.position.set(s * 0.085, -0.035, 0.026); cl.rotation.z = s * 0.25;
     }
 
-    // --- hands: the back of the glove wraps the outside of each grip, the fingers curl round behind the wheel onto
-    // the paddles, and the thumb lies across the face beside the screen
+    // --- hands. Each glove is built around its grip, in the grip's own frame: y along the grip, x straight out from
+    // the wheel, z forward (away from the driver). The palm sits on the outside of the grip, the four fingers wrap
+    // round the front of it toward the paddles, the thumb lies on the face of the wheel beside the screen, and a
+    // cuff runs down from the palm to the wrist. The tubes are thin and low in sides, so both hands stay light.
+    const RX = 0.021, RZ = 0.024;   // the grip's half-width and half-depth (it is a slightly flattened capsule)
+    const ring = (th: number, y: number, out: number, sx: number) =>
+      new Vector3(sx * Math.cos(th) * (RX + out), y, Math.sin(th) * (RZ + out));
     for (const s of [-1, 1]) {
-      const hand = new TransformNode('ckHand', scene); hand.parent = tmp;
-      hand.position.set(s * GRIP_X, 0.006, 0); hand.rotation.z = s * 0.12;
-      const back = add(MeshBuilder.CreateSphere('ckGloveBack', { diameter: 1, segments: 10 }, scene), glove, hand);
-      back.scaling.set(0.042, 0.094, 0.066); back.position.set(s * 0.019, -0.002, 0.004); back.rotation.y = s * 0.25;
-      // knuckles: four curled fingers behind the grip, peeking round its outer edge
-      for (let k = 0; k < 4; k++) {
-        const f = add(MeshBuilder.CreateCapsule('ckFinger', { radius: 0.0095, height: 0.05, tessellation: 8, subdivisions: 1 }, scene), glove, hand);
-        f.position.set(s * 0.004, 0.03 - k * 0.021, 0.026); f.rotation.y = s * Math.PI / 2; f.rotation.z = 0.05;
-      }
-      // logo patch and wrist strap in the team colour
-      const patch = add(MeshBuilder.CreateBox('ckPatch', { width: 0.004, height: 0.03, depth: 0.026 }, scene), gloveAccent, hand);
-      patch.position.set(s * 0.04, 0.004, -0.006); patch.rotation.y = s * 0.25;
-      const strap = add(MeshBuilder.CreateCylinder('ckStrap', { diameter: 0.058, height: 0.02, tessellation: 12 }, scene), gloveAccent, hand);
-      strap.position.set(s * 0.024, -0.058, -0.012); strap.rotation.x = -0.35; strap.rotation.z = s * 0.25;
-      // the thumb, in two parts, lying on the face beside the screen
-      const t1 = add(MeshBuilder.CreateCapsule('ckThumb1', { radius: 0.0115, height: 0.04, tessellation: 8, subdivisions: 1 }, scene), glove, hand);
-      t1.position.set(-s * 0.006, 0.024, -0.024); t1.rotation.z = s * 1.0;
-      const t2 = add(MeshBuilder.CreateCapsule('ckThumb2', { radius: 0.0105, height: 0.032, tessellation: 8, subdivisions: 1 }, scene), glove, hand);
-      t2.position.set(-s * 0.026, 0.04, -0.024); t2.rotation.z = s * 1.35;
+      const gf = new TransformNode('ckGripFrame', scene); gf.parent = tmp;
+      gf.position.set(s * GRIP_X, -0.004, -0.002); gf.rotation.z = s * 0.12;
+      // fingers: index at the top to the little finger at the bottom, each in three bends round the grip
+      const fingers = [[0.036, 0.0098], [0.013, 0.0102], [-0.010, 0.0098], [-0.031, 0.0086]];
+      fingers.forEach(([y, r], k) => {
+        const path: Vector3[] = [];
+        const th0 = -0.55, th1 = 2.35 - k * 0.08;
+        for (let i = 0; i <= 8; i++) { const th = th0 + (th1 - th0) * (i / 8); path.push(ring(th, y - (i / 8) * 0.004, r * 0.92, s)); }
+        const f = MeshBuilder.CreateTube('ckFinger', { path, radius: r, tessellation: 8, cap: Mesh.CAP_ALL,
+          radiusFunction: (i: number) => r * (i === 0 ? 1.08 : i > 6 ? 0.86 : 1) }, scene);
+        add(f, glove, gf);
+      });
+      // knuckle pads: a red panel across the back of the fingers where they leave the palm
+      const kp = add(MeshBuilder.CreateSphere('ckKnuckle', { diameter: 1, segments: 8 }, scene), gloveAccent, gf);
+      kp.scaling.set(0.018, 0.088, 0.04); kp.position.copyFrom(ring(-0.25, 0.003, 0.012, s)); kp.rotation.y = -s * 0.25;
+      // the palm and back of the hand, on the outside of the grip and turned a little toward the driver
+      const palm = add(MeshBuilder.CreateSphere('ckPalm', { diameter: 1, segments: 10 }, scene), glove, gf);
+      palm.scaling.set(0.032, 0.1, 0.054); palm.position.copyFrom(ring(-0.6, -0.008, 0.011, s)); palm.rotation.y = s * 0.55;
+      const back = add(MeshBuilder.CreateSphere('ckBack', { diameter: 1, segments: 8 }, scene), gloveAccent, gf);
+      back.scaling.set(0.02, 0.07, 0.04); back.position.copyFrom(ring(-0.62, -0.006, 0.026, s)); back.rotation.y = s * 0.55;
+      // the thumb: from the heel of the palm, over the front of the grip, lying on the wheel's face toward the screen
+      const tp = [ring(-1.2, 0.004, 0.006, s), new Vector3(s * -0.004, 0.028, -0.034), new Vector3(s * -0.024, 0.04, -0.031), new Vector3(s * -0.04, 0.045, -0.028)];
+      const th = MeshBuilder.CreateTube('ckThumb', { path: tp, radius: 0.011, tessellation: 8, cap: Mesh.CAP_ALL,
+        radiusFunction: (i: number) => [0.0135, 0.0112, 0.0104, 0.0094][i] }, scene);
+      add(th, glove, gf);
+      // cuff: from the bottom of the palm down and back toward the driver, black elastic with a red strap
+      const c0 = ring(-0.75, -0.052, 0.012, s), c1 = c0.add(new Vector3(s * 0.008, -0.034, -0.016));
+      const cuff = MeshBuilder.CreateTube('ckCuff', { path: [c0, c1], radius: 0.026, tessellation: 10, cap: Mesh.CAP_ALL,
+        radiusFunction: (i: number) => (i === 0 ? 0.024 : 0.029) }, scene);
+      add(cuff, gloveDark, gf);
+      const strap = MeshBuilder.CreateTube('ckStrap', { path: [c0.add(c1.subtract(c0).scale(0.25)), c0.add(c1.subtract(c0).scale(0.6))], radius: 0.028, tessellation: 10, cap: Mesh.CAP_ALL }, scene);
+      add(strap, gloveAccent, gf);
+      // the wrist point, where the forearm joins the cuff, in the frame that turns with the wheel
       const wrist = new TransformNode('ckWrist', scene); wrist.parent = this.spin;
-      // the wrist point, in the wheel's frame: below and outside the back of the hand, toward the driver
-      const wp = Vector3.TransformCoordinates(new Vector3(s * 0.026, -0.07, -0.022), Matrix.RotationZ(s * 0.12)).add(new Vector3(s * GRIP_X, 0.006, 0));
-      wrist.position.copyFrom(wp);
+      gf.computeWorldMatrix(true); tmp.computeWorldMatrix(true);
+      wrist.position.copyFrom(Vector3.TransformCoordinates(c1, gf.computeWorldMatrix(true).multiply(Matrix.Invert(tmp.computeWorldMatrix(true)))));
       this.wrists.push(wrist);
     }
     // one mesh for the whole wheel and both hands, with one sub-mesh per material
@@ -201,7 +227,7 @@ export class Cockpit {
 
     // --- forearms in the race suit, from the elbows (fixed) to the wrists (moving)
     for (let i = 0; i < 2; i++) {
-      const arm = MeshBuilder.CreateCylinder('ckArm', { diameterTop: 0.07, diameterBottom: 0.095, height: 1, tessellation: 12 }, scene);
+      const arm = MeshBuilder.CreateCylinder('ckArm', { diameterTop: 0.066, diameterBottom: 0.086, height: 1, tessellation: 14 }, scene);
       arm.parent = this.root; arm.material = suit; arm.rotationQuaternion = new Quaternion();
       this.setup(arm);
       this.arms.push(arm);
@@ -225,8 +251,14 @@ export class Cockpit {
   update(v: WheelState, visible: boolean, dt: number) {
     this.setVisible(visible);
     if (!visible) return;
-    const turn = Math.max(-MAX_TURN, Math.min(MAX_TURN, v.steer * STEER_RATIO));
-    this.spin.rotation.z = -turn; // clockwise for a right turn
+    // the wheel follows the driver's input on a firm spring: quick, but it eases in and out like real hands do
+    const want = Math.max(-1, Math.min(1, this.steerIn)) * wheelLock(v.speed * 3.6);
+    for (let n = Math.max(1, Math.ceil(dt / (1 / 120))), h = dt / n, i = 0; i < n; i++) {
+      this.turnV += (STEER_W * STEER_W * (want - this.turn) - 2 * STEER_W * this.turnV) * h;
+      this.turn += this.turnV * h;
+    }
+    const turn = this.turn;
+    this.spin.rotation.z = -turn; // clockwise for a right turn, round the column
     // the arms: from each elbow to its wrist, in the car's frame
     this.root.computeWorldMatrix(true);
     const inv = Matrix.Invert(this.root.getWorldMatrix());

@@ -19,7 +19,8 @@
     "visuals": "rolldown tools/visuals-test.ts --platform node --format esm --file .visuals-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .visuals-test.mjs",
     "car": "rolldown tools/car-test.ts --platform node --format esm --file .car-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .car-test.mjs",
     "wheel": "rolldown tools/wheel-test.ts --platform node --format esm --file .wheel-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .wheel-test.mjs",
-    "controls": "rolldown tools/controls-test.ts --platform node --format esm --file .controls-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .controls-test.mjs"
+    "controls": "rolldown tools/controls-test.ts --platform node --format esm --file .controls-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .controls-test.mjs",
+    "cockpitview": "rolldown tools/cockpit-view.ts --platform node --format esm --file .cockpit-view.mjs -e @babylonjs/core -e @babylonjs/havok && node .cockpit-view.mjs"
   },
   "dependencies": {
     "@babylonjs/core": "^9.39.0",

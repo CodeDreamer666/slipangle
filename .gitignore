@@ -24,3 +24,5 @@ src/generated/
 .car-test.mjs
 .base-race-test.mjs
 .controls-test.mjs
+.cockpit-view.mjs
+.cockpit-dump.json
