@@ -67,7 +67,9 @@ export class ChaseCam {
     if (this.lookBack !== this.wasBack) { snap = true; this.wasBack = this.lookBack; }
     if (snap) { this.yaw = targetYaw; this.camY = p.y; }
     let dy = targetYaw - this.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
-    this.yaw += dy * Math.min(1, dt * (this.orbit ? 50 : 11));
+    // the chase cameras swing round a little behind the car, so a turn shows as the car rotating on screen first and
+    // the view following, instead of the whole picture jerking with every key press
+    this.yaw += dy * Math.min(1, dt * (this.orbit ? 50 : this.mode === 'chase' || this.mode === 'far' ? 7 : 11));
     // only the height is smoothed (kerbs and bumps), never the distance: a smoothed distance let the car run metres
     // ahead of the camera at speed and surge back and forth with every gear change
     this.camY += (p.y - this.camY) * Math.min(1, dt * 8);
