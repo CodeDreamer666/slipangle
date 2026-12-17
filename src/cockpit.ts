@@ -29,7 +29,7 @@ export interface WheelTiming {
 }
 
 const LW = 384, LH = 216; // the screen's layout size, in the units the drawing code uses
-const SW = 512, SH = 288;  // the screen texture itself, a bit sharper than the layout
+// the screen texture itself: well over the layout size, so the small labels stay sharp up close (less on Low)
 
 function fmtT(t: number | null): string {
   if (t === null || !isFinite(t)) return '-:--.---';
@@ -83,12 +83,15 @@ export class Cockpit {
   private arms: Mesh[] = [];
   private screen: DynamicTexture;
   private leds: DynamicTexture;
-  private screenT = 0; private last = '';
+  private screenT = 0; private last = ''; private lastScreen = '';
+  private SW: number; private SH: number;
   private on = true;
   /** Timing shown on the screen; the game keeps this up to date. */
   timing: WheelTiming = { lapTime: null, delta: null, deltaLabel: 'DELTA', lastLap: null, bestLap: null, pos: null, cars: 20, lap: null, laps: null };
 
-  constructor(scene: Scene, car: CarVisual) {
+  constructor(scene: Scene, car: CarVisual, low = false) {
+    this.SW = low ? 768 : 1024; this.SH = low ? 432 : 576;
+    const SW = this.SW, SH = this.SH;
     this.root = new TransformNode('cockpit', scene);
     this.root.parent = car.root;
     const wheel = new TransformNode('wheelTilt', scene);
@@ -130,7 +133,10 @@ export class Cockpit {
     // the screen fills the face between the thumbs, in a thin black bezel
     const bezel = add(MeshBuilder.CreateBox('ckBezel', { width: 0.162, height: 0.0945, depth: 0.006 }, scene), black);
     bezel.position.set(0, 0.008, FACE_Z - 0.002);
-    this.screen = new DynamicTexture('ckScreen', { width: SW, height: SH }, scene, false);
+    // mipmaps and anisotropic filtering keep the text crisp when the screen is seen at an angle or smaller than
+    // its texture, instead of the shimmering, soft look of plain filtering
+    this.screen = new DynamicTexture('ckScreen', { width: SW, height: SH }, scene, true, Texture.TRILINEAR_SAMPLINGMODE);
+    this.screen.anisotropicFilteringLevel = 8;
     const sm = new PBRMaterial('ckScreenMat', scene); sm.unlit = true; sm.albedoTexture = this.screen;
     const scr = add(MeshBuilder.CreatePlane('ckLcd', { width: 0.152, height: 0.0855 }, scene), sm);
     scr.position.set(0, 0.008, FACE_Z - 0.0055);
@@ -277,11 +283,15 @@ export class Cockpit {
     const gear = v.reverse ? 'R' : v.neutral || (v.speed < 0.5 && v.gear <= 1) ? 'N' : String(v.gear);
     const kmh = Math.round(v.speed * 3.6);
     const font = (px: number) => `bold ${px}px Arial, Helvetica, sans-serif`;
-    const label = (txt: string, x: number, y: number) => { c.fillStyle = '#aab4bd'; c.font = font(15); c.fillText(txt, x, y); };
+    const label = (txt: string, x: number, y: number) => { c.fillStyle = '#e4eaef'; c.font = font(19); c.fillText(txt, x, y); };
     const big = (txt: string, x: number, y: number, col: string, px: number) => { c.fillStyle = col; c.font = font(px); c.fillText(txt, x, y); };
     const deltaCol = t.delta === null ? '#ffffff' : t.delta < 0 ? '#3ee86a' : '#ff4b3e';
     const deltaTxt = t.delta === null ? '±0.0' : `${t.delta >= 0 ? '+' : '-'}${Math.abs(t.delta).toFixed(1)}`;
-    c.setTransform(SW / LW, 0, 0, SH / LH, 0, 0);
+    // redraw only when something on it changed: each upload of the bigger texture costs a little
+    const key = `${gear}|${kmh}|${t.pos}|${t.lap}|${t.laps}|${deltaTxt}|${deltaCol}|${t.deltaLabel}|${v.neutral}`;
+    if (key === this.lastScreen) return;
+    this.lastScreen = key;
+    c.setTransform(this.SW / LW, 0, 0, this.SH / LH, 0, 0);
     c.fillStyle = '#000000'; c.fillRect(0, 0, LW, LH);
     c.textAlign = 'center'; c.textBaseline = 'middle';
     // dividers

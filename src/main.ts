@@ -166,7 +166,7 @@ class Game {
     this.cam = new ChaseCam(scene);
     this.cam.shakeScale = settings.cameraShake ? 1 : 0;
     this.cam.headScale = settings.headMovement ? 1 : 0;
-    this.cockpit = new Cockpit(scene, car);
+    this.cockpit = new Cockpit(scene, car, quality === 'low');
     this.lerp.add(car.root, () => this.vehicle.body);
     this.tvCam = new FreeCamera('tv', new Vector3(0, 3, 0), scene); this.tvCam.minZ = 0.2; this.tvCam.maxZ = 6000; this.tvCam.inputs.clear();
     scene.activeCamera = this.cam.cam;
