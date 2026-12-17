@@ -19,6 +19,11 @@ export interface CarVisual {
   nose: Mesh;          // includes front wing while attached
   frontWing: Mesh;
   rearWing: Mesh;
+  /** Body panels that can break off in a big crash: left and right sidepods, the floor, and the engine cover. */
+  podL: Mesh;
+  podR: Mesh;
+  floor: Mesh;
+  cover: Mesh;
   wheels: WheelVis[];
   mats: Record<string, PBRMaterial>;
   allMeshes: Mesh[];
@@ -195,8 +200,9 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   fin.material = paint;
 
   // sidepods (built directly on each side so lettering reads correctly)
-  const pods: Mesh[] = [];
+  const podSides: Mesh[][] = [[], []];
   for (const sx of [1, -1]) {
+    const pods = podSides[sx > 0 ? 0 : 1];
     const p = loft(sx > 0 ? 'podR' : 'podL', scene, [
       sec(0.66, 0.13, 0.12, 0.44, 3.2, 0.0, sx * 0.54), sec(0.45, 0.20, 0.155, 0.42, 3.0, 0.0, sx * 0.57),
       sec(0.00, 0.22, 0.15, 0.38, 3.0, 0.1, sx * 0.56), sec(-0.55, 0.19, 0.12, 0.31, 2.8, 0.2, sx * 0.50),
@@ -227,21 +233,6 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   ]);
   diffuser.material = carbonMatte;
 
-  // halo
-  const haloPath: Vector3[] = [];
-  for (let i = 0; i <= 26; i++) {
-    const a = -Math.PI * 0.86 + (i / 26) * Math.PI * 1.72;
-    haloPath.push(new Vector3(Math.sin(a) * 0.32, 0.93 + Math.cos(a) * 0.02, -0.10 + Math.cos(a) * 0.42));
-  }
-  const halo = ellTube('halo', scene, haloPath, 0.034, 0.028, 10);
-  halo.material = carbon;
-  const pillar = ellTube('haloPillar', scene, [new Vector3(0, 0.74, 0.62), new Vector3(0, 0.84, 0.46), new Vector3(0, 0.935, 0.32)], 0.025, 0.02, 8, new Vector3(1, 0, 0));
-  pillar.material = carbon;
-  const haloMounts: Mesh[] = [];
-  for (const sx of [1, -1]) {
-    const m = ellTube('haloMount', scene, [new Vector3(sx * 0.28, 0.92, -0.32), new Vector3(sx * 0.33, 0.80, -0.42), new Vector3(sx * 0.36, 0.70, -0.46)], 0.03, 0.025, 8);
-    m.material = carbon; haloMounts.push(m);
-  }
   // T-camera pod on airbox
   const tcam = loft('tcam', scene, [sec(-0.42, 0.02, 0.02, 1.09, 2), sec(-0.46, 0.06, 0.035, 1.09, 2.4), sec(-0.60, 0.06, 0.035, 1.09, 2.4), sec(-0.64, 0.02, 0.02, 1.09, 2)],
     { around: 10, steps: 2, ...zr });
@@ -371,17 +362,22 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   }
 
   // ---------- assemble ----------
-  const bodyMeshes = [mono, tub, helm, vis, airbox, intake, fin, ...pods, floor, diffuser, halo, pillar, ...haloMounts, tcam, lampMesh];
-  const body = Mesh.MergeMeshes(bodyMeshes, true, true, undefined, false, true)!;
-  body.name = 'carBody';
+  // no halo. The body is split into panels that can break off on their own; each keeps the car's origin, so a panel
+  // goes back on the car at zero offset.
+  const merge = (name: string, parts: Mesh[]) => { const m = Mesh.MergeMeshes(parts, true, true, undefined, false, true)!; m.name = name; return m; };
+  const body = merge('carBody', [mono, tub, helm, vis, lampMesh]);
+  const podR = merge('podR', podSides[0]);
+  const podL = merge('podL', podSides[1]);
+  const floorMesh = merge('floor', [floor, diffuser]);
+  const cover = merge('engineCover', [airbox, intake, fin, tcam]);
   const root = new Mesh('car', scene);
-  body.parent = root;
+  for (const m of [body, podR, podL, floorMesh, cover]) m.parent = root;
   const noseMesh = nose; nose.parent = root;
   frontWing.parent = nose; // front wing rides on the nose
   rearWing.parent = root;
   for (const w of wheels) { w.pivot.parent = root; for (const a of w.arms) a.parent = root; }
-  const all: Mesh[] = [body, noseMesh, frontWing, rearWing, ...wheels.flatMap(w => [...w.meshes, ...w.arms])];
-  return { root, body, nose: noseMesh, frontWing, rearWing, wheels, mats, allMeshes: all };
+  const all: Mesh[] = [body, podL, podR, floorMesh, cover, noseMesh, frontWing, rearWing, ...wheels.flatMap(w => [...w.meshes, ...w.arms])];
+  return { root, body, nose: noseMesh, frontWing, rearWing, podL, podR, floor: floorMesh, cover, wheels, mats, allMeshes: all };
 }
 
 /** Cheaper versions for cars further from the camera: plain wheels, and no ducts or suspension arms. Instances of these
@@ -421,7 +417,8 @@ export function instanceCar(src: CarVisual, name: string): CarVisual {
   };
   const all = src.allMeshes.map(m => copy(m) as unknown as Mesh);
   const wheels: WheelVis[] = src.wheels.map(w => ({ pivot: copy(w.pivot), spin: copy(w.spin), meshes: w.meshes.map(m => copy(m) as unknown as Mesh), arms: w.arms.map(m => copy(m) as unknown as Mesh), left: w.left, front: w.front }));
-  return { root, body: copy(src.body) as unknown as Mesh, nose: copy(src.nose) as unknown as Mesh, frontWing: copy(src.frontWing) as unknown as Mesh, rearWing: copy(src.rearWing) as unknown as Mesh, wheels, mats: src.mats, allMeshes: all };
+  const c = (m: Mesh) => copy(m) as unknown as Mesh;
+  return { root, body: c(src.body), nose: c(src.nose), frontWing: c(src.frontWing), rearWing: c(src.rearWing), podL: c(src.podL), podR: c(src.podR), floor: c(src.floor), cover: c(src.cover), wheels, mats: src.mats, allMeshes: all };
 }
 
 export function triangleCount(meshes: Mesh[]): number {

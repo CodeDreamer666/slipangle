@@ -24,7 +24,7 @@ gs.filterMembershipMask = MASK.GROUND; gb.shape = gs;
 const mk = (n: string) => new Mesh(n, scene);
 const wheels = [0, 1, 2, 3].map(i => { const pivot = new TransformNode('p' + i, scene); const spin = new TransformNode('s' + i, scene); spin.parent = pivot; return { pivot, spin, meshes: [], arms: [], front: i < 2, left: i % 2 === 1 }; });
 const root = mk('car');
-const vis: any = { root, body: mk('body'), nose: mk('nose'), frontWing: mk('fw'), rearWing: mk('rw'), wheels, mats: {}, allMeshes: [] };
+const vis: any = { root, body: mk('body'), nose: mk('nose'), frontWing: mk('fw'), rearWing: mk('rw'), podL: mk('podL'), podR: mk('podR'), floor: mk('floor'), cover: mk('cover'), wheels, mats: {}, allMeshes: [] };
 const T = buildTrackData();
 const car = new Vehicle(scene, vis, T, { steering: true, abs: true, tc: true });
 const pe: any = scene.getPhysicsEngine();

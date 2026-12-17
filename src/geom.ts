@@ -185,7 +185,7 @@ export function plate(name: string, scene: Scene, outline: [number, number][], y
   return build(name, scene, pos, idx, uv);
 }
 
-/** Tube with elliptical cross section along a polyline path (for halo, suspension arms). */
+/** Tube with elliptical cross section along a polyline path (suspension arms, mirror stalks). */
 export function ellTube(name: string, scene: Scene, path: Vector3[], rw: number, rh: number, segs = 12, upHint = new Vector3(0, 1, 0)): Mesh {
   const pos: number[] = [], idx: number[] = [], uv: number[] = [];
   const ring = segs + 1;

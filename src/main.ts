@@ -160,7 +160,7 @@ class Game {
 
   constructor(public scene: Scene, public env: Env, public T: Track, public car: CarVisual, public tex: { smokeTex: Texture; sparkTex: Texture; concreteN: Texture }) {
     this.vehicle = new Vehicle(scene, car, T, { steering: true, abs: true, tc: true });
-    this.vehicle.dents = new BodyDents([car.body, car.nose]);
+    this.vehicle.dents = new BodyDents([car.body, car.nose, car.podL, car.podR, car.cover]);
     this.vehicle.arcade = true;
     this.vehicle.brakeBias = 0.58; // fixed: the brake bias key was removed
     this.cam = new ChaseCam(scene);
@@ -271,12 +271,12 @@ class Game {
     v.onDetach = (key, node) => {
       this.fx.sparkAt(node.getAbsolutePosition(), 25, v.body.getLinearVelocity().scale(0.4));
       if (mode === 'tt' || mode === 'race') {
-        const names: Record<string, string> = { frontWing: 'Front wing', nose: 'Nose', rearWing: 'Rear wing', wFR: 'A wheel', wFL: 'A wheel', wRR: 'A wheel', wRL: 'A wheel' };
+        const names: Record<string, string> = { frontWing: 'Front wing', nose: 'Nose', rearWing: 'Rear wing', podL: 'A sidepod', podR: 'A sidepod', floor: 'The floor', hoop: 'The engine cover', wFR: 'A wheel', wFL: 'A wheel', wRR: 'A wheel', wRL: 'A wheel' };
         if (mode === 'race' && this.gpRace && this.repairArmed && !this.repairUsed) { this.pendingRepair = true; this.flash(`${names[key] ?? 'A part'} broke off. Your repair fixed the car.`, 4); }
         else {
           const extra = key.startsWith('w') ? ' Lose another wheel and you are out.' : '';
           const gp = mode === 'race' && this.gpRace ? ` ${this.repairUsed ? 'Your repair is used up' : 'You brought no repair'} for this race.` : '';
-          this.flash(`${names[key] ?? 'A part'} broke off.${gp}${extra}`, 4);
+          this.flash(`${names[key] ?? 'A part'} ${key === 'floor' ? 'broke off, so the car has much less grip' : 'broke off'}.${gp}${extra}`, 4);
         }
       }
     };
@@ -313,7 +313,7 @@ class Game {
       const yawRate = Vector3.Dot(v.body.getAngularVelocity(), up);
       this.cam.update(target, v.speed, dt, false, { gLat: v.gLat, gLong: v.gLong, yawRate });
     }
-    // the cockpit view now sits higher, over the halo, so the 3D steering wheel stays out of sight; speed and gear
+    // the cockpit view sits high, so the 3D steering wheel stays out of sight; speed and gear
     // are in the corner of the screen instead
     this.cockpit.update(v, false, dt);
     // heat haze behind the car (High)
@@ -604,14 +604,14 @@ class Game {
     mode = 'crashDone';
     $('resSpeed').textContent = String(Math.round(this.impactKmh));
     $('resG').textContent = this.peakG.toFixed(0);
-    $('resParts').textContent = String(['frontWing', 'rearWing', 'nose', 'wFR', 'wFL', 'wRR', 'wRL'].filter(k => this.vehicle.detached.has(k as any)).length);
+    $('resParts').textContent = String(this.vehicle.detached.size);
     show('crashResult');
   }
 
   // ---------------- replay (records transforms of the car, its parts and the props)
   startRecording() {
     this.rec = [];
-    const parts = [this.car.root, this.car.nose, this.car.frontWing, this.car.rearWing, ...this.car.wheels.map(w => w.pivot)];
+    const parts = [this.car.root, this.car.nose, this.car.frontWing, this.car.rearWing, this.car.podL, this.car.podR, this.car.floor, this.car.cover, ...this.car.wheels.map(w => w.pivot)];
     this.recNodes = [...parts, ...(this.props?.nodes ?? [])];
     this.recEvents = [];
   }

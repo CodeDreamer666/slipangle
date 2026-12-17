@@ -21,7 +21,7 @@ addWallColliders(scene, T);
 const mk = (n: string) => new Mesh(n, scene);
 const wheels = [0, 1, 2, 3].map(i => { const pivot = new TransformNode('p' + i, scene); const spin = new TransformNode('s' + i, scene); spin.parent = pivot; return { pivot, spin, meshes: [], arms: [], front: i < 2, left: i % 2 === 1 }; });
 const bodyM = MeshBuilder.CreateSphere('body', { diameterX: 1.5, diameterY: 0.9, diameterZ: 5.2, segments: 24, updatable: true }, scene);
-const vis: any = { root: mk('car'), body: bodyM, nose: mk('nose'), frontWing: mk('fw'), rearWing: mk('rw'), wheels, mats: {}, allMeshes: [] };
+const vis: any = { root: mk('car'), body: bodyM, nose: mk('nose'), frontWing: mk('fw'), rearWing: mk('rw'), podL: mk('podL'), podR: mk('podR'), floor: mk('floor'), cover: mk('cover'), wheels, mats: {}, allMeshes: [] };
 const car = new Vehicle(scene, vis, T, { steering: true, abs: true, tc: true });
 car.damage = true;
 bodyM.parent = vis.root; bodyM.position.set(0, 0.45, 0);
@@ -57,7 +57,7 @@ function hit(kmh: number, angleDeg: number) {
   for (let k = 0; k < pos.length; k += 3) dent = Math.max(dent, Math.hypot(pos[k] - base[k], pos[k + 1] - base[k + 1], pos[k + 2] - base[k + 2]));
   const ok = maxIn < 0.35 && !nan;
   if (!ok) bad++;
-  console.log(`${String(kmh).padStart(3)} km/h at ${String(angleDeg).padStart(2)}°: body damage ${(car.bodyDamage * 100).toFixed(0).padStart(3)} %, deepest dent ${(dent * 100).toFixed(0).padStart(2)} cm, parts off ${car.partsLost}, body side past wall ${maxIn.toFixed(2)} m ${ok ? 'ok' : 'BAD'}`);
+  console.log(`${String(kmh).padStart(3)} km/h at ${String(angleDeg).padStart(2)}°: body damage ${(car.bodyDamage * 100).toFixed(0).padStart(3)} %, deepest dent ${(dent * 100).toFixed(0).padStart(2)} cm, parts off ${car.partsLost} [${[...car.detached].join(' ')}], body side past wall ${maxIn.toFixed(2)} m ${ok ? 'ok' : 'BAD'}`);
 }
 for (const [kmh, ang] of [[30, 90], [60, 45], [90, 45], [120, 25], [160, 25], [200, 45], [250, 90]]) hit(kmh, ang);
 console.log(bad ? `${bad} runs went wrong` : 'all runs ok');

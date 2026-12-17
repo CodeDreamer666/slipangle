@@ -22,7 +22,7 @@ gs.filterMembershipMask = MASK.GROUND; gb.shape = gs;
 const mk = (n: string) => new Mesh(n, scene);
 const wheels = [0, 1, 2, 3].map(i => { const pivot = new TransformNode('p' + i, scene); const spin = new TransformNode('s' + i, scene); spin.parent = pivot; return { pivot, spin, meshes: [], arms: [], front: i < 2, left: i % 2 === 1 }; });
 const root = mk('car');
-const vis: any = { root, body: mk('body'), nose: mk('nose'), frontWing: mk('fw'), rearWing: mk('rw'), wheels, mats: {}, allMeshes: [] };
+const vis: any = { root, body: mk('body'), nose: mk('nose'), frontWing: mk('fw'), rearWing: mk('rw'), podL: mk('podL'), podR: mk('podR'), floor: mk('floor'), cover: mk('cover'), wheels, mats: {}, allMeshes: [] };
 const T = buildTrackData(process.env.CIRCUIT);
 const aidsOn = !process.argv.includes('noaids');
 // 'holdw': keep W held while braking too (W+S together), as a player mashing keys might
@@ -69,7 +69,7 @@ function lap(pace: number) {
     if (process.env.TYRES && Math.abs(t % 5) < FIXED) console.log(`  t=${t.toFixed(0)} v=${(car.speed * 3.6).toFixed(0)} tyres ${car.tyreT.map(x => x.toFixed(0)).join(' ')}`);
     if (dist >= T.length) break;
   }
-  console.log(`pace ${pace}: ${dist >= T.length ? 'lap ' + t.toFixed(1) + ' s' : 'no lap in 200 s (' + dist.toFixed(0) + ' m)'}, widest ${maxLat.toFixed(1)} m from centre at ${worstAt.toFixed(0)} m (road edge ${ROAD_HALF} m, kerb to ${ROAD_HALF + KERB_W} m), ${offs.toFixed(1)} s off track, spins ${spins}; floor sparks ${scr.toFixed(1)} s in ${bursts} bursts (slowest ${scrMinV < 999 ? scrMinV.toFixed(0) : '-'} km/h), lowest plank ${(minPlank * 100).toFixed(1)} cm`);
+  console.log(`pace ${pace}: ${dist >= T.length ? 'lap ' + t.toFixed(1) + ' s' : 'no lap in 200 s (' + dist.toFixed(0) + ' m)'}, widest ${maxLat.toFixed(1)} m from centre at ${worstAt.toFixed(0)} m (road edge ${ROAD_HALF} m, kerb to ${ROAD_HALF + KERB_W} m), ${offs.toFixed(1)} s off track, spins ${spins}; floor sparks ${scr.toFixed(1)} s in ${bursts} bursts (slowest ${scrMinV < 999 ? scrMinV.toFixed(0) : '-'} km/h), lowest plank ${(minPlank * 100).toFixed(1)} cm, parts off ${car.partsLost}`);
 }
 console.log(`aids ${aidsOn ? 'ON' : 'OFF'}${holdW ? ', W held while braking' : ''}`);
 for (const p of (process.env.PACE ? [Number(process.env.PACE)] : [0.8, 0.92, 1.0, 1.15])) lap(p);

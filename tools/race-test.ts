@@ -36,7 +36,7 @@ function makeCar(): Vehicle {
   const k = made++;
   const wheels = [0, 1, 2, 3].map(i => { const pivot = new TransformNode('p' + i, scene); const spin = new TransformNode('s' + i, scene); spin.parent = pivot; return { pivot, spin, meshes: [], arms: [], front: i < 2, left: i % 2 === 1 }; });
   const root = new Mesh('car' + k, scene); root.metadata = { carIdx: k };
-  const vis: any = { root, body: new Mesh('b', scene), nose: new Mesh('n', scene), frontWing: new Mesh('fw', scene), rearWing: new Mesh('rw', scene), wheels, mats: {}, allMeshes: [] };
+  const vis: any = { root, body: new Mesh('b', scene), nose: new Mesh('n', scene), frontWing: new Mesh('fw', scene), rearWing: new Mesh('rw', scene), podL: new Mesh('pl', scene), podR: new Mesh('pr', scene), floor: new Mesh('fl', scene), cover: new Mesh('cv', scene), wheels, mats: {}, allMeshes: [] };
   const v = new Vehicle(scene, vis, T, { steering: true, abs: true, tc: true });
   v.damage = false;
   return v;

@@ -67,7 +67,7 @@ export interface Wheel {
   kerbPhase: number;
 }
 
-type PartKey = 'mono' | 'engine' | 'pods' | 'floor' | 'hoop' | 'nose' | 'frontWing' | 'rearWing' | 'wFR' | 'wFL' | 'wRR' | 'wRL';
+type PartKey = 'mono' | 'engine' | 'podL' | 'podR' | 'floor' | 'hoop' | 'nose' | 'frontWing' | 'rearWing' | 'wFR' | 'wFL' | 'wRR' | 'wRL';
 
 export interface ImpactInfo { speed: number; g: number; point: Vector3; ground: boolean; dv: number; otherName: string; }
 
@@ -135,13 +135,14 @@ export class Vehicle {
   constructor(public scene: Scene, public vis: CarVisual, public track: Track, public aids: Aids) {
     const root = vis.root;
     root.rotationQuaternion = Quaternion.Identity();
-    for (const n of [vis.nose, vis.frontWing, vis.rearWing, ...vis.wheels.map(w => w.pivot)] as TransformNode[])
+    for (const n of [vis.nose, vis.frontWing, vis.rearWing, vis.podL, vis.podR, vis.floor, vis.cover, ...vis.wheels.map(w => w.pivot)] as TransformNode[])
       this.orig.set(n, { parent: n.parent as TransformNode | null, pos: n.position.clone(), rot: n.rotation.clone(), quat: n.rotationQuaternion?.clone() ?? null });
     this.body = new PhysicsBody(root, PhysicsMotionType.DYNAMIC, false, scene);
     const defs: [PartKey, Vector3, Vector3][] = [
       ['mono', new Vector3(0, 0.47, 0.2), new Vector3(0.8, 0.46, 2.2)],
       ['engine', new Vector3(0, 0.45, -1.6), new Vector3(0.62, 0.48, 1.4)],
-      ['pods', new Vector3(0, 0.33, -0.45), new Vector3(1.52, 0.38, 1.9)],
+      ['podR', new Vector3(0.57, 0.33, -0.45), new Vector3(0.38, 0.38, 1.9)],
+      ['podL', new Vector3(-0.57, 0.33, -0.45), new Vector3(0.38, 0.38, 1.9)],
       ['floor', new Vector3(0, 0.095, -0.35), new Vector3(1.5, 0.07, 3.2)],
       ['hoop', new Vector3(0, 0.9, -0.75), new Vector3(0.3, 0.38, 0.7)],
       ['nose', new Vector3(0, 0.36, 2.25), new Vector3(0.42, 0.28, 1.6)],
@@ -198,6 +199,7 @@ export class Vehicle {
     const lv = this.body.getLinearVelocity(), av = this.body.getAngularVelocity();
     this.body.shape = c;
     const lost = (this.detached.has('frontWing') ? 8 : 0) + (this.detached.has('rearWing') ? 7 : 0) + (this.detached.has('nose') ? 10 : 0) +
+      (this.detached.has('podL') ? 9 : 0) + (this.detached.has('podR') ? 9 : 0) + (this.detached.has('floor') ? 12 : 0) + (this.detached.has('hoop') ? 5 : 0) +
       ['wFR', 'wFL', 'wRR', 'wRL'].filter(k => this.detached.has(k as PartKey)).length * 14;
     // Havok stores inertia per unit of mass, so divide the real values (kg·m²) by the mass.
     const m = MASS - lost;
@@ -565,7 +567,7 @@ export class Vehicle {
       const dx = Math.max(0, Math.abs(d.x) - e2.x), dy = Math.max(0, Math.abs(d.y) - e2.y), dz = Math.max(0, Math.abs(d.z) - e2.z);
       return Math.hypot(dx, dy, dz);
     };
-    const thr: Record<string, number> = { frontWing: 2.0, nose: 4.5, rearWing: 4.0, wFR: 4.0, wFL: 4.0, wRR: 4.8, wRL: 4.8 };
+    const thr: Record<string, number> = { frontWing: 2.0, nose: 4.5, rearWing: 4.0, wFR: 4.0, wFL: 4.0, wRR: 4.8, wRL: 4.8, podL: 5.5, podR: 5.5, hoop: 6.0, floor: 7.0 };
     // barriers and tyre walls are a real crash: the car breaks there as easily as in the crash test,
     // even in a race where knocks with other cars and kerbs are softened
     const otherName = other?.transformNode?.name ?? '';
@@ -590,6 +592,13 @@ export class Vehicle {
         const before = this.bodyDamage;
         this.bodyDamage = Math.min(1, this.bodyDamage + inc * BODY_PER_DV);
         for (const step of [0.3, 0.6, 0.9]) if (before < step && this.bodyDamage >= step) this.onBodyDamage?.(step);
+        // a badly hurt body sheds its panels: a sidepod or the engine cover at heavy damage, the rest when it is wrecked
+        if (before < 0.6 && this.bodyDamage >= 0.6) {
+          const side: PartKey = lp.x > 0.1 ? 'podR' : lp.x < -0.1 ? 'podL' : 'hoop';
+          this.detach(side, e.normal ?? Vector3.Up(), dv);
+        }
+        if (before < 0.9 && this.bodyDamage >= 0.9)
+          for (const k of ['podL', 'podR', 'hoop', 'floor'] as PartKey[]) if (Math.random() < 0.75) this.detach(k, e.normal ?? Vector3.Up(), dv);
         if (this.dents) {
           // dent the panel nearest the contact (wheels and wings stick out past the body), pushed in toward the middle
           const z = Math.max(-2.6, Math.min(2.9, lp.z));
@@ -623,13 +632,16 @@ export class Vehicle {
       mass = 14;
       shape.material = { friction: 0.9, restitution: 0.35 };
     } else {
-      const mesh: Mesh = key === 'nose' ? vis.nose : key === 'frontWing' ? vis.frontWing : vis.rearWing;
+      const mesh: Mesh = key === 'nose' ? vis.nose : key === 'frontWing' ? vis.frontWing : key === 'podL' ? vis.podL : key === 'podR' ? vis.podR
+        : key === 'floor' ? vis.floor : key === 'hoop' ? vis.cover : vis.rearWing;
       node = mesh;
       const s = this.shapes.find(x => x.key === key)!;
       let ext = s.ext.clone(); let pos = s.pos.clone();
       if (key === 'nose' && !this.vis.frontWing.parent) { /* wing already gone */ }
       else if (key === 'nose') { ext = new Vector3(1.95, 0.4, 2.0); pos = new Vector3(0, 0.3, 2.35); }
-      mass = key === 'nose' ? 16 : 8;
+      if (key === 'hoop') { ext = new Vector3(0.36, 0.42, 2.2); pos = new Vector3(0, 0.88, -1.0); }
+      if (key === 'floor') ext = new Vector3(1.5, 0.06, 3.6);
+      mass = key === 'nose' ? 16 : key === 'floor' ? 12 : key === 'podL' || key === 'podR' ? 9 : key === 'hoop' ? 5 : 8;
       // shape centre relative to the mesh origin (meshes are modelled in car space, origin at car origin)
       shape = new PhysicsShapeBox(pos, Quaternion.Identity(), ext.scale(0.9), this.scene);
       shape.material = { friction: 0.5, restitution: 0.2 };
@@ -650,8 +662,6 @@ export class Vehicle {
     if (!node.rotationQuaternion) node.rotationQuaternion = Quaternion.FromEulerVector(node.rotation);
     const b = new PhysicsBody(node, PhysicsMotionType.DYNAMIC, false, this.scene);
     b.shape = shape;
-    const com = key in wheelIdx ? Vector3.Zero() : (shape as PhysicsShapeBox).getBoundingBox ? Vector3.Zero() : Vector3.Zero();
-    void com;
     b.setMassProperties({ mass });
     const kick = normal.scale(Math.min(8, dv * 0.35)).add(new Vector3((Math.random() - 0.5) * 3, 2 + Math.random() * 3, (Math.random() - 0.5) * 3));
     b.setLinearVelocity(pointVel.add(kick));
@@ -659,8 +669,11 @@ export class Vehicle {
     b.setAngularDamping(0.15); b.setLinearDamping(0.02);
     this.looseBodies.push({ body: b, node, key, t: this.time });
     // aero loss
-    if (key === 'frontWing' || key === 'nose') this.aeroF = 0.35;
-    if (key === 'rearWing') { this.aeroR = 0.55; this.dragMul = 0.8; }
+    if (key === 'frontWing' || key === 'nose') this.aeroF = Math.min(this.aeroF, 0.35);
+    if (key === 'rearWing') { this.aeroR = Math.min(this.aeroR, 0.55); this.dragMul *= 0.8; }
+    // without the floor the car makes much less downforce
+    if (key === 'floor') { this.aeroF *= 0.6; this.aeroR *= 0.6; }
+    if (key === 'podL' || key === 'podR' || key === 'hoop') this.dragMul *= 1.04;
     this.rebuildShape();
     this.onDetach?.(key, node);
   }
