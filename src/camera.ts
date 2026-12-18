@@ -119,8 +119,8 @@ export class ChaseCam {
       const hy = this.headY.step(-Math.max(0, -clampG(g.gLong, 5)) * 0.003 * k - Math.abs(clampG(g.gLat, 5)) * 0.002 * k, dt);
       roll = this.headRoll.step(-clampG(g.gLat, 5) * 0.005 * k, dt); // tips toward the outside of the corner
       const lookYaw = this.headYaw.step(clampG(g.yawRate * 0.09, 0.16) * k, dt);
-      // first person: the driver's own eyes inside the helmet, looking over the steering wheel (drawn by the cockpit)
-      // with the nose and the tops of the front tyres below the road ahead. The near plane hides the helmet itself.
+      // first person: where the driver's eyes would be, looking over the steering wheel (drawn by the cockpit)
+      // with the nose and the tops of the front tyres below the road ahead. The seat is empty, so nothing of the car's own body is in the way.
       const eye = Vector3.TransformCoordinates(new Vector3(hx, 0.885 + hy, -0.04 + hz), m);
       const pitch = Math.max(-0.12, Math.min(0.12, Math.asin(Math.max(-1, Math.min(1, fwd.y))) / 3));
       const c = Math.cos(lookYaw), s = Math.sin(lookYaw);
@@ -129,15 +129,15 @@ export class ChaseCam {
       wantLook = eye.add(lookDir.scale(10 * Math.cos(pitch))).add(new Vector3(0, 10 * Math.sin(pitch) - 0.35, 0));
       fov = 1.05;
     } else {
-      // T-cam: the TV onboard camera fixed on top of the airbox, just above and behind the driver's helmet. It is
+      // T-cam: the TV onboard camera fixed on top of the airbox, just above and behind the seat. It is
       // bolted to the car, so it moves and tilts with it exactly, and it looks a little down the car: the top of the
-      // helmet at the bottom of the picture, then the nose and the front wheels, then the track.
+      // empty cockpit at the bottom of the picture, then the nose and the front wheels, then the track.
       const up = Vector3.Up().rotateByQuaternionToRef(q, new Vector3());
       wantPos = Vector3.TransformCoordinates(new Vector3(0, 1.2, -0.58), m);
       wantLook = wantPos.add(fwd.scale(10)).add(up.scale(-1.1));
       fov = 1.0 + Math.min(0.08, kmh / 3000);
     }
-    // in the cockpit the near plane clips the driver's own helmet; the wheel and hands sit well beyond it
+    // in the cockpit the near plane keeps the view clear; the wheel and hands sit well beyond it
     this.cam.minZ = this.mode === 'cockpit' && !this.orbit && !this.lookBack ? 0.16 : 0.1;
     this.pos.copyFrom(wantPos); this.look.copyFrom(wantLook);
     // a chase camera never looks through a barrier: when a wall stands between the car and the camera (the car up

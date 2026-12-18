@@ -10,13 +10,138 @@
 <meta name="theme-color" content="#0a0b0e" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-<meta name="claude:search" content="Slipangle is a light browser open-wheel racing game. Race a 20-round Grand Prix on real circuit layouts named by country, with tyre choices, weather, prize money and car upgrades, or drive timed laps, single races and a crash test." />
+<meta name="claude:search" content="Slipangle is a light browser open-wheel racing game. Race a 20-round Grand Prix on real circuit layouts named by country, with tyre choices, weather, prize money and car upgrades, or drive timed laps and single races." />
 <title>Slipangle — Open-Wheel Racing</title>
 <link rel="icon" href="/favicon.ico" sizes="any" />
 <link rel="icon" href="/icon.svg" type="image/svg+xml" />
 <link rel="stylesheet" href="./src/style.css" />
 </head>
 <body>
+<!-- Loading screen. It is plain HTML, CSS and a small script so it shows at once, while the game itself is still
+     downloading. The game reports real progress to it through window.__ld (see src/loadscreen.ts). -->
+<div id="ld" role="progressbar" aria-label="Loading Slipangle" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+  <div class="ldStreaks" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <div class="ldBox">
+    <div class="ldHead"><img src="/icon.svg" alt="" width="48" height="48" /><div><div class="ldLogo">Slipangle</div><div class="ldTag"><i class="slash"></i>Open-wheel racing</div></div></div>
+    <div class="ldMain">
+      <svg class="ldMap" viewBox="-6 -6 112 112" aria-hidden="true"></svg>
+      <div class="ldSide">
+        <div class="ldKick">Loading the game</div>
+        <div class="ldName"></div>
+        <div class="ldSub"></div>
+        <div class="ldLights" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="ldBarRow"><div class="ldBar"><div class="ldFill"></div></div><span class="ldPct">0%</span></div>
+        <div class="ldStep">Downloading the game</div>
+        <button class="btn primary ldRetry" type="button">Try again</button>
+      </div>
+    </div>
+    <div class="ldTip"><b>Tip</b><span></span></div>
+  </div>
+</div>
+<script>
+(function () {
+  var el = document.getElementById('ld'); if (!el) return;
+  var q = function (s) { return el.querySelector(s); };
+  var map = q('.ldMap'), fill = q('.ldFill'), pct = q('.ldPct'), step = q('.ldStep'), tip = q('.ldTip span');
+  var lights = el.querySelectorAll('.ldLights i');
+  // a made-up loop, used only until the game knows which circuit it is loading
+  var LOOP = { d: 'M18 72L18 36C18 22 28 15 40 18L54 22C63 25 64 34 59 42L54 50C50 57 55 64 63 61L79 55C88 52 94 59 91 68L87 79C85 85 79 88 72 88L30 88C22 88 18 82 18 72Z', sx: 18, sy: 56 };
+  var target = 0, disp = 0, t0 = performance.now(), last = t0, fromGame = false, running = false, tipT = 0, tipI = 0;
+  var touch = matchMedia('(pointer: coarse)').matches;
+  var TIPS = touch
+    ? ['Tap the camera button to change the view.', 'Brake in a straight line, then turn in.', 'Win prize money in the Grand Prix and buy upgrades.', 'Set a lap in Time trial, then try to beat it.', 'Stay off the grass: it is slow and slippery.']
+    : ['Press C to change the camera.', 'Hold B to look back.', 'Brake in a straight line, then turn in.', 'Win prize money in the Grand Prix and buy upgrades.', 'Set a lap in Time trial, then try to beat it.', 'Press M to mute or unmute the sound.'];
+  tipI = Math.floor(Math.random() * TIPS.length);
+  function draw(o) {
+    o = o || {};
+    var s = o.d ? o : LOOP;
+    map.innerHTML = '<path id="ldPath" class="ldTrk" d="' + s.d + '"/><path class="ldRun" pathLength="100" d="' + s.d + '"/>' +
+      '<circle class="ldStart" r="3"/>' +
+      '<circle class="ldCar" r="2.6"><animateMotion dur="4s" repeatCount="indefinite"><mpath href="#ldPath" xlink:href="#ldPath"/></animateMotion></circle>';
+    // the start line sits where the red progress line begins
+    try { var p0 = map.querySelector('#ldPath').getPointAtLength(0), st = map.querySelector('.ldStart'); st.setAttribute('cx', p0.x); st.setAttribute('cy', p0.y); } catch (e) { /* old browser */ }
+    q('.ldKick').textContent = o.kick || (o.name ? 'Loading circuit' : 'Loading the game');
+    q('.ldName').textContent = o.name || '';
+    q('.ldSub').textContent = o.sub || '';
+    render();
+  }
+  function render() {
+    var p = Math.max(0, Math.min(1, disp)), n = Math.floor(p * 5 + 1e-6);
+    fill.style.width = (p * 100).toFixed(1) + '%';
+    pct.textContent = Math.floor(p * 100) + '%';
+    var run = map.querySelector('.ldRun'); if (run) run.style.strokeDashoffset = String(100 - p * 100);
+    for (var i = 0; i < 5; i++) { lights[i].className = i < n ? 'on' : i === n ? 'warm' : ''; }
+    el.setAttribute('aria-valuenow', String(Math.floor(p * 100)));
+  }
+  function frame(now) {
+    if (!running) return;
+    var dt = Math.min(0.1, (now - last) / 1000); last = now;
+    // until the game's own script runs, all we know is that it is downloading: creep towards 12 %
+    if (!fromGame) target = Math.max(target, 0.12 * (1 - Math.exp(-(now - t0) / 5000)));
+    disp += (target - disp) * Math.min(1, dt * 5);
+    tipT += dt; if (tipT > 5) { tipT = 0; nextTip(); }
+    render();
+    requestAnimationFrame(frame);
+  }
+  function nextTip() {
+    tipI = (tipI + 1) % TIPS.length;
+    tip.style.opacity = '0';
+    setTimeout(function () { tip.textContent = TIPS[tipI]; tip.style.opacity = ''; }, 250);
+  }
+  function start() { if (!running) { running = true; last = performance.now(); requestAnimationFrame(frame); } }
+  // what the last visit saved about the circuit that is loading now (it is saved again before a circuit change)
+  var info = null;
+  try {
+    var st = JSON.parse(localStorage.getItem('slipangle.settings.v1') || '{}');
+    var id = new URLSearchParams(location.search).get('circuit') || st.circuit || 'marrowdale';
+    var c = JSON.parse(localStorage.getItem('slipangle.outlines') || '{}')[id];
+    var nx = JSON.parse(sessionStorage.getItem('slipangle.ldnext') || 'null');
+    if (c) { info = c; if (nx && nx.id === id) info.kick = nx.kick; }
+  } catch (e) { /* storage blocked */ }
+  tip.textContent = TIPS[tipI];
+  draw(info);
+  q('.ldRetry').onclick = function () { location.reload(); };
+  window.__ld = {
+    /** Real progress from the game, 0 to 1. It never goes back. snap: show it now, before a long step blocks the page. */
+    set: function (p, txt, snap) { fromGame = true; if (p > target) target = p; if (snap) { disp = target; render(); } if (txt) step.textContent = txt; },
+    /** Change which circuit the screen shows, without touching the progress. */
+    draw: draw,
+    /** Show the screen again from 0 %, just before the page reloads for another circuit or new graphics. */
+    show: function (o, txt) {
+      el.style.display = ''; el.classList.remove('out', 'full', 'go', 'fail');
+      target = 0; disp = 0; fromGame = true; draw(o); step.textContent = txt || 'Loading';
+      el.offsetWidth; start();
+    },
+    /** All loaded: fill up, light all five lights, then lights out and fade away. cb runs as it fades. */
+    done: function (cb) {
+      fromGame = true; target = 1; var t = performance.now();
+      (function wait() {
+        if (disp < 0.995 && performance.now() - t < 700) { setTimeout(wait, 40); return; }
+        disp = 1; render(); step.textContent = 'Ready'; el.classList.add('full');
+        setTimeout(function () {
+          el.classList.add('go'); step.textContent = 'Lights out';
+          setTimeout(function () {
+            el.classList.add('out'); if (cb) cb();
+            setTimeout(function () { if (el.classList.contains('out')) { el.style.display = 'none'; running = false; } }, 500);
+          }, 280);
+        }, 380);
+      })();
+    },
+    fail: function (msg) { el.classList.add('fail'); step.textContent = msg; },
+  };
+  // for screenshots and design checks; the game does not take over the screen
+  var ldq = new URLSearchParams(location.search).get('ldtest');
+  // ?ldtest=off hides the screen at once (to look at the menu); ?ldtest=0.5 holds it at that point
+  if (ldq === 'off') el.style.display = 'none';
+  var demo = ldq === 'off' ? 1 : parseFloat(ldq);
+  if (demo >= 0) {
+    target = disp = Math.min(1, demo); fromGame = true;
+    step.textContent = demo < 0.2 ? 'Loading textures and physics' : demo < 0.5 ? 'Building the circuit' : demo < 0.7 ? 'Preparing your car' : 'Getting the graphics ready';
+    var noop = function () {}; window.__ld.set = noop; window.__ld.fail = noop; window.__ld.done = noop; window.__ld.show = noop;
+  }
+  if (ldq !== 'off') start();
+})();
+</script>
 <canvas id="c" tabindex="0"></canvas>
 
 <!-- HUD: small see-through panels in the four corners, red for what is yours -->
@@ -57,33 +182,6 @@
 </div>
 <div id="rotate"><div><p>Turn your phone sideways to drive.</p><p class="sub">If the screen doesn't turn, switch off rotation lock first.</p></div></div>
 
-<!-- Crash test HUD -->
-<div id="crashPanel" class="panel hidden">
-  <h2>Crash test</h2>
-  <label class="field">Launch speed <span class="mono" id="spdLbl">220 km/h</span>
-    <input id="spd" type="range" min="60" max="340" step="10" value="220" /></label>
-  <div class="field">Target</div>
-  <div class="seg" id="obsSeg">
-    <button data-o="wall" class="on">Concrete wall</button>
-    <button data-o="tyres">Tyre barrier</button>
-    <button data-o="ramp">Ramp</button>
-  </div>
-  <button class="btn primary" id="launchBtn">Launch <span class="key">Enter</span></button>
-  <button class="btn ghost" id="crashBack">Back to menu</button>
-</div>
-<div id="crashResult" class="panel hidden">
-  <h2>Impact report</h2>
-  <div class="stats">
-    <div><div class="lbl">Impact speed</div><div class="big mono" id="resSpeed">0</div><div class="unit">km/h</div></div>
-    <div><div class="lbl">Peak G-force</div><div class="big mono" id="resG">0</div><div class="unit">g over 50 ms</div></div>
-    <div><div class="lbl">Parts lost</div><div class="big mono" id="resParts">0</div><div class="unit">of 11</div></div>
-  </div>
-  <div class="btnrow">
-    <button class="btn primary" id="replayBtn">Replay</button>
-    <button class="btn" id="againBtn">Again <span class="key">R</span></button>
-    <button class="btn ghost" id="setupBtn">Change setup</button>
-  </div>
-</div>
 <div id="lapResult" class="panel hidden small">
   <div class="lbl" id="lapResTitle">Lap complete</div>
   <div class="big mono" id="lapResTime">0:00.000</div>
@@ -111,7 +209,6 @@
       <div id="menuList">
         <button class="btn row" id="raceBtn"><span class="t">Race</span><span class="sub">Three laps against 19 cars</span></button>
         <button class="btn row" id="ttBtn"><span class="t">Time trial</span><span class="sub">Beat your best lap</span></button>
-        <button class="btn row" id="ctBtn"><span class="t">Crash test</span><span class="sub">Launch the car at a wall</span></button>
         <button class="btn row" id="circBtn"><span class="t">Circuit</span><span class="sub">Pick where you race</span></button>
       </div>
       <div id="menuFoot">
@@ -122,7 +219,6 @@
     </div>
     <p id="iosTip" class="hidden">For full screen on iPhone: tap Share, then Add to Home Screen, and open Slipangle from there.</p>
   </div>
-  <div id="loading" class="glass"><div id="loadBar"><div id="loadFill"></div></div><div id="loadTxt">Loading…</div></div>
 </div>
 
 <div id="settings" class="panel hidden">
@@ -223,7 +319,6 @@
   </div>
 </div>
 
-<div id="replayBadge" class="hidden">Replay</div>
 <script type="module" src="./src/main.ts"></script>
 <div id="fps"></div>
 </body>
