@@ -118,6 +118,7 @@ export interface RaceCar {
   ai: AIDriver | null;
   // tracking (updated every physics step)
   hint: number; d: number; lat: number; spd: number; heading: number; trackHeading: number;
+  stillT: number;        // seconds spent (nearly) stopped since the green light: a stalled car, not one getting away
   prog: number;          // metres covered since the start line (negative on the grid)
   lastD: number;
   finished: boolean; finishT: number;
@@ -186,6 +187,10 @@ export class AIDriver {
   private loseUntil = -1;
   // ---- getting unstuck: back away from a wall, then drive on
   private slowT = 0; private revUntil = -1; reversals = 0;
+  // ---- going round a stopped or crawling car (a crash, a spin, a player who has not set off)
+  detour: RaceCar | null = null; detourSide = 0; detours = 0;
+  /** true while the driver is only waiting behind traffic (not stuck, not trying to move) */
+  waiting = false;
   private rand: () => number;
 
   constructor(public line: RacingLine, seed: number, t: { agg: number; def: number; con: number } = { agg: 0.6, def: 0.6, con: 0.7 }) {
@@ -226,6 +231,7 @@ export class AIDriver {
     this.off = 0; this.offTarget = 0; this.passing = null; this.moving = false; this.holdUntil = -1; this.lastDefend = -10;
     this.rolledUntil = -1e9; this.mistake = ''; this.loseUntil = -1; this.slowT = 0; this.revUntil = -1;
     this.mistakes = 0; this.mistakeLog = []; this.reversals = 0;
+    this.detour = null; this.detourSide = 0; this.detours = 0; this.waiting = false;
   }
 
   profAt(d: number, prof = this.prof): number {
@@ -308,6 +314,8 @@ export class AIDriver {
     const agg = this.agg, def = this.def;
 
     // ---------------- traffic ----------------
+    // a car that has stopped for good (spun, stalled, a player who has not set off), not one queueing behind it
+    const stalled = (o: RaceCar) => o.stillT > 1.2 && !(o.ai && (o.ai.waiting || o.ai.detour));
     let vCap = 999;
     let block: RaceCar | null = null, blockGap = 1e9;
     let lo = -LANE_W, hi = LANE_W;       // where I may put the car (absolute lateral position) because of cars alongside
@@ -323,8 +331,14 @@ export class AIDriver {
         pressure = true;
         const need = CAR_WID + 0.8, sep = o.lat - me.lat;
         if (Math.abs(sep) < need + 0.6) {
-          if (sep >= 0) hi = Math.min(hi, o.lat - need); else lo = Math.max(lo, o.lat + need);
-          if (gap > 0.5 && Math.abs(sep) < CAR_WID + 0.3) vCap = Math.min(vCap, o.spd - 1.5);
+          // going round it: keep to the side I chose, even if I am still a little to the other side of its centre
+          const above = o === this.detour ? this.detourSide > 0 : sep < 0;
+          if (!above) hi = Math.min(hi, o.lat - need); else lo = Math.max(lo, o.lat + need);
+          if (gap > 0.5 && Math.abs(sep) < CAR_WID + 0.3 && o !== this.detour) {
+            vCap = Math.min(vCap, o.spd - 1.5);
+            // nose-to-tail with a car that has stopped: it is in my way, so it can be gone round like any block
+            if (stalled(o) && gap < blockGap) { blockGap = gap; block = o; }
+          }
         }
         continue;
       }
@@ -334,6 +348,7 @@ export class AIDriver {
       const myLatThere = clamp(this.line.latAt(o.d) + offNow + (this.offTarget - offNow) * f, -LANE_W - 0.6, LANE_W + 0.6);
       const closing = Math.max(0, spd - o.spd);
       const margin = CAR_WID + 0.5 + Math.min(1.5, closing * 0.06);
+      if (o === this.detour) continue;        // going round it: handled below
       if (gap > 0 && (Math.abs(o.lat - myLatThere) < margin || Math.abs(o.lat - me.lat) < margin - 0.2 && gap < 25 + closing)) {
         // a car ahead in my lane: keep about a third of a second behind it unless I get past
         if (gap < blockGap) { blockGap = gap; block = o; }
@@ -347,8 +362,46 @@ export class AIDriver {
     if (!offRoad && time > 2) this.rollMistake(me, pressure);
     const bend = this.nextBend(me.d);
 
+    // ---------------- a stopped or crawling car in my lane: go round it, whatever the corner ----------------
+    // Same base pace means the normal passing rules wait for an edge; a car that has stopped has none to give, so pick
+    // a side with room, slow down and drive past. Without this the whole field queues behind a spun or parked car.
+    if (this.detour) {
+      const t = this.detour, g = wrap(t.d - me.d, L);
+      if (t.out || t.hidden || t.spd > 6 || g < -CAR_LEN * 1.5 || g > 60) this.detour = null;
+    }
+    if (!this.detour && block && stalled(block) && blockGap < 25 + spd) {
+      const sideRoom = (sd: number) => {
+        const goal = block!.lat + sd * (CAR_WID + 1.3);
+        if (Math.abs(goal) > ROAD_HALF + KERB_W + 1.5) return false;      // no room this side: past the kerb
+        for (const o of cars) {
+          if (o === me || o === block || o.out) continue;
+          const og = wrap(o.d - me.d, L);
+          if (og > -CAR_LEN && og < blockGap + CAR_LEN * 2 && Math.abs(o.lat - goal) < CAR_WID + 0.4) return false;
+        }
+        return true;
+      };
+      // the side I am already on first (crossing behind it means nudging it); dead behind it, the side with more road
+      const rel = me.lat - block.lat;
+      const first = Math.abs(rel) > 0.4 ? Math.sign(rel) : block.lat > lineHere ? -1 : 1;
+      for (const sd of [first, -first]) if (sideRoom(sd)) { this.detour = block; this.detourSide = sd; this.detours++; break; }
+    }
+    if (this.detour) {
+      const t = this.detour, g = wrap(t.d - me.d, L);
+      // already clearly on the other side of it: go round that way instead of crossing behind it
+      const rel = me.lat - t.lat;
+      if (Math.abs(rel) > 0.6 && Math.sign(rel) !== this.detourSide && Math.abs(t.lat - Math.sign(rel) * (CAR_WID + 1.3)) <= ROAD_HALF + KERB_W + 1.5) this.detourSide = Math.sign(rel);
+      const goal = clamp(t.lat + this.detourSide * (CAR_WID + 1.3), -(ROAD_HALF + KERB_W + 1.5), ROAD_HALF + KERB_W + 1.5);
+      this.passing = null; this.moving = false;
+      this.offTarget = goal - this.line.latAt(t.d);
+      // while still in its lane, walk past it (the car has to roll to steer out; at this speed a touch does no harm),
+      // then pass at a careful speed once out of its lane
+      const inLane = Math.abs(me.lat - t.lat) < CAR_WID + 0.25 && g > 0;
+      if (inLane) vCap = Math.min(vCap, clamp(1 + (g - CAR_LEN - 0.9) * 0.6, 1, 2.5));
+      else vCap = Math.min(vCap, 14 + Math.max(0, -g) * 2);
+    }
+
     // ---------------- attacking: close in, sit in the tow, then pull out for the next corner ----------------
-    if (!this.passing && block && blockGap < 20 + spd * 1.3) {
+    if (!this.detour && !this.passing && block && blockGap < 20 + spd * 1.3) {
       // same base pace for all: a pass needs a real edge (a tow, a better car, their mistake). A hard charger goes for
       // smaller edges than a patient driver
       const theirs = block.ai ? block.ai.profAt(me.d + 40) : block.spd;
@@ -401,7 +454,7 @@ export class AIDriver {
         else this.offTarget = 0;
       }
     }
-    if (!this.passing) {
+    if (!this.passing && !this.detour) {
       this.offTarget = 0;
       // defend: move once toward the side of a car closing in from behind (not when it is already alongside, never in
       // a braking zone). A stubborn defender does it often and wide; an easy-going one lets a clearly faster car by
@@ -457,7 +510,8 @@ export class AIDriver {
     if (this.mistake === 'lateBrake' && inMistake && me.prog < this.bendStart + 20 && vT < spd) vT *= 1 + MISTAKES.lateBrakeSpeed;
     // a brave dive up the inside: brake a touch later than usual when alongside into the corner
     if (this.moving && this.passing && this.passSide === bend.side && bend.at < 60 && agg > 0.6 && vT < spd) vT *= 1 + 0.03 * agg;
-    if (squeezed) vT = Math.min(vT, spd - 2);
+    // boxed in: drop back. When already stopped, creep instead (a car right ahead still caps the speed above)
+    if (squeezed) vT = Math.min(vT, Math.max(spd - 2, 1.5));
     // lap one: the pack is tight, so brake a little earlier with cars just ahead (more so for a careful driver)
     if (time < 40 && block && blockGap < 35) vT *= 0.93 + 0.03 * agg;
     vT = Math.min(vT, vCap);
@@ -467,7 +521,8 @@ export class AIDriver {
     if (hErr > 1.3) vT = Math.min(vT, 8);
 
     // ---------------- steering: pure pursuit on the planned path ----------------
-    const Ld = 6 + spd * 0.3;
+    // going round a stopped car at walking pace: look closer, so the car turns out sharply in the little room there is
+    const Ld = (this.detour && spd < 6 ? 3 : 6) + spd * 0.3;
     const dT = me.d + Ld;
     const s = T.sample(dT);
     const latT = offRoad ? lineHere + this.off : clamp(this.line.latAt(dT) + this.off, -LANE_W - 0.6, LANE_W + 0.6);
@@ -487,7 +542,7 @@ export class AIDriver {
     const stLow = Math.atan(kappa * Lw) / maxSteer;
     out.steer = clamp(stLow + (stHigh - stLow) * blend, -1, 1);
 
-    this.dbg = `off=${this.off.toFixed(1)} offT=${this.offTarget.toFixed(1)} vT=${(vT * 3.6).toFixed(0)} cap=${(vCap * 3.6).toFixed(0)} pass=${this.passing?.driver.code ?? '-'}${this.moving ? (this.passSide > 0 ? 'L' : 'R') : ''} mis=${this.mistake || '-'}`;
+    this.dbg = `off=${this.off.toFixed(1)} offT=${this.offTarget.toFixed(1)} vT=${(vT * 3.6).toFixed(0)} cap=${(vCap * 3.6).toFixed(0)} pass=${this.passing?.driver.code ?? '-'}${this.moving ? (this.passSide > 0 ? 'L' : 'R') : ''} mis=${this.mistake || '-'} det=${this.detour ? this.detour.driver.code + (this.detourSide > 0 ? "L" : "R") : "-"}`;
     const e = vT - spd;
     if (e > 0) { out.throttle = clamp(0.35 + e * 0.5, 0, 1); out.brake = 0; }
     else { out.throttle = e > -1 ? clamp(0.3 + e * 0.3, 0, 1) : 0; out.brake = e < -0.6 ? clamp(-e * 0.22, 0, 1) : 0; }
@@ -509,7 +564,9 @@ export class AIDriver {
     }
     // ---------------- getting unstuck: nose in a wall or beached, back out and try again ----------------
     out.noReverse = true;
-    const trying = out.throttle > 0.3 || out.brake > 0.3;
+    // stuck means pushing on the throttle and going nowhere (a wall, the gravel); braking behind traffic is waiting
+    this.waiting = out.throttle <= 0.3 && (this.detour !== null || block !== null && blockGap < 30);
+    const trying = out.throttle > 0.3;
     // the timer only runs while driving forward; after backing out the car gets a moment to pull away
     if (time < this.revUntil) this.slowT = -1;
     else this.slowT = me.v.speed < 1.5 && trying && !me.finished ? this.slowT + dt : Math.min(0, this.slowT);
@@ -561,7 +618,7 @@ export class Race {
   add(driver: Driver, v: Vehicle, isAI: boolean, seed: number): RaceCar {
     const c: RaceCar = {
       idx: this.cars.length, driver, v, ai: isAI ? new AIDriver(this.line, seed, traits(driver.code)) : null,
-      hint: 0, d: 0, lat: 0, spd: 0, heading: 0, trackHeading: 0, prog: 0, lastD: 0,
+      hint: 0, d: 0, lat: 0, spd: 0, heading: 0, trackHeading: 0, stillT: 0, prog: 0, lastD: 0,
       finished: false, finishT: 0, out: false, outT: 0, why: '', hidden: false, pos: this.cars.length + 1, bestLap: Infinity, lastLap: Infinity, lapStart: 0, lapsDone: 0,
       stuckT: 0, respawns: 0, contacts: 0, dnf: new DnfWatch(), repairArmed: false, repairUsed: false, pendingRepair: false,
     };
@@ -599,7 +656,7 @@ export class Race {
       const c = this.cars[ci]; const g = this.gridSlot(k);
       c.v.reset(g.pos, g.heading, 0);
       const q = this.T.query(g.pos.x, g.pos.z, 0);
-      c.hint = q.i; c.d = g.d; c.lastD = g.d; c.lat = g.lat; c.prog = -g.back; c.spd = 0;
+      c.hint = q.i; c.d = g.d; c.lastD = g.d; c.lat = g.lat; c.prog = -g.back; c.spd = 0; c.stillT = 0;
       c.finished = false; c.finishT = 0; c.out = false; c.outT = 0; c.why = ''; c.hidden = false; c.pos = k + 1; c.bestLap = Infinity; c.lastLap = Infinity; c.lapStart = 0; c.lapsDone = 0;
       c.stuckT = 0; c.respawns = 0; c.contacts = 0; c.dnf.reset(); c.repairUsed = false; c.pendingRepair = false;
       if (c.ai) { c.ai.resetRace(); c.ai.wet = this.wet; }
@@ -667,6 +724,7 @@ export class Race {
       const q = T.query(p.x, p.z, c.hint); c.hint = q.i;
       const dEx = q.d + (p.x - T.px[q.i]) * T.tx[q.i] + (p.z - T.pz[q.i]) * T.tz[q.i];
       c.d = ((dEx % L) + L) % L; c.lat = q.lat; c.spd = c.v.speed;
+      c.stillT = (this.phase === 'go' || this.phase === 'done') && c.spd < 2 && !c.finished ? c.stillT + dt : 0;
       const qt = root.rotationQuaternion ?? Quaternion.Identity();
       // heading from the body's forward axis
       const fx = 2 * (qt.x * qt.z + qt.w * qt.y), fz = 1 - 2 * (qt.x * qt.x + qt.y * qt.y);
@@ -706,7 +764,8 @@ export class Race {
     }
     if (c.finished || this.time < 2 || c.pendingRepair) return;   // a repair on its way: the car is not out
     const inp = this.inputs[c.idx];
-    const why = c.dnf.check(c.v, dt, inp.throttle > 0.3 || inp.brake > 0.3);
+    // same rule as the player (stuck while trying to move), but an AI car waiting behind traffic is not trying
+    const why = c.dnf.check(c.v, dt, inp.throttle > 0.3 || (inp.brake > 0.3 && !c.ai.waiting));
     if (why) this.retire(c, why);
   }
   /** Take a car out of the race. */

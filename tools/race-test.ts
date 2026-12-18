@@ -75,7 +75,7 @@ if (!process.argv.includes('solo')) {
   const cars: RaceCar[] = [];
   for (let i = 0; i < 20; i++) {
     const v = makeCar();
-    const c = race.add(DRIVERS[i], v, true, i + 1);
+    const c = race.add(DRIVERS[i], v, !(i === 0 && process.env.PLAYER), i + 1);   // PLAYER=1: slot 0 is a player who never moves
     if (process.env.REPAIRS) c.repairArmed = true;   // REPAIRS=1: every car brings a repair
     cars.push(c);
   }
@@ -90,6 +90,7 @@ if (!process.argv.includes('solo')) {
   });
   // grid: shuffled by a fixed pattern so fast and slow drivers are mixed (player in 10th)
   const order = [6, 2, 16, 4, 10, 14, 7, 3, 8, 0, 18, 1, 5, 13, 11, 9, 15, 12, 17, 19];
+  if (process.env.POLE) { order.splice(order.indexOf(0), 1); order.unshift(0); }   // POLE=1: the player starts first
   if (process.env.PARK) {
     // same as the game between races: cars parked as static bodies far away, then woken up for the start
     cars.forEach((c, i) => { c.v.reset(new Vector3(6000 + i * 40, 2, 6000), 0); c.v.body.setMotionType(PhysicsMotionType.STATIC); });
@@ -101,7 +102,8 @@ if (!process.argv.includes('solo')) {
   let steps = 0, stepMs = 0, overtakes = 0;
   let prevPos = cars.map(c => c.pos);
   const posLog: string[] = [];
-  const noInput: Inputs = { throttle: 0, brake: 0, steer: 0 };
+  // PLAYER_THR=x: the player's car holds that much throttle and never steers (a beginner who drives into a wall)
+  const noInput: Inputs = { throttle: Number(process.env.PLAYER_THR ?? 0), brake: 0, steer: 0 };
   while (race.time < laps * Math.max(110, T.length / 35) + 60) {
     const a = performance.now();
     race.preStep(FIXED, noInput); pe._step(FIXED); race.postStep(FIXED);
@@ -128,9 +130,9 @@ if (!process.argv.includes('solo')) {
   const winner = res[0];
   for (const c of res) {
     const t = c.out ? `OUT ${c.why.replace('the car ', '')}` : c.finished ? (c === winner ? fmt(c.finishT) : '+' + (c.finishT - winner.finishT).toFixed(1) + ' s') : `DNF (${(c.prog / T.length).toFixed(2)} laps)`;
-    const tr = traits(c.driver.code), ai = c.ai!;
+    const tr = traits(c.driver.code), ai = c.ai ?? { mistakes: 0, mistakeLog: [], reversals: 0 } as any;
     const dmg = `dmg ${(c.v.bodyDamage * 100).toFixed(0)}%${c.v.detached.size ? ` -${c.v.detached.size} parts` : ''}${c.repairUsed ? ' repaired' : ''}`;
-    console.log(`  P${String(c.pos).padStart(2)} ${c.driver.code} A${(tr.agg * 100).toFixed(0)}/D${(tr.def * 100).toFixed(0)}/C${(tr.con * 100).toFixed(0)}  ${t.padEnd(18)} best ${fmt(c.bestLap)}  off ${offT[c.idx].toFixed(1)} s  mistakes ${ai.mistakes}${ai.mistakes ? ' (' + ai.mistakeLog.join(',') + ')' : ''}  backed out ${ai.reversals}  ${dmg}  grid P${order.indexOf(c.idx) + 1}`);
+    console.log(`  P${String(c.pos).padStart(2)} ${c.driver.code} A${(tr.agg * 100).toFixed(0)}/D${(tr.def * 100).toFixed(0)}/C${(tr.con * 100).toFixed(0)}  ${t.padEnd(18)} best ${fmt(c.bestLap)}  off ${offT[c.idx].toFixed(1)} s  mistakes ${ai.mistakes}${ai.mistakes ? ' (' + ai.mistakeLog.join(',') + ')' : ''}  backed out ${ai.reversals}  went round ${ai.detours ?? 0}  ${dmg}  grid P${order.indexOf(c.idx) + 1}`);
   }
   // group contact events into incidents: same pair, less than 1.5 s apart
   const inc: { a: string; b: string; t0: number; t1: number; imp: number; n: number }[] = [];
@@ -139,7 +141,7 @@ if (!process.argv.includes('solo')) {
     if (o) { o.t1 = x.t; o.imp = Math.max(o.imp, x.imp); o.n++; } else inc.push({ a: x.a, b: x.b, t0: x.t, t1: x.t, imp: x.imp, n: 1 });
   }
   const hard = inc.filter(x => x.imp > 2400);
-  console.log(`finished ${cars.filter(c => c.finished).length}/20; overtakes ${overtakes}; car-to-car incidents ${inc.length} (hard ones, > 3 m/s: ${hard.length}); retired ${cars.filter(c => c.out).length}; mistakes ${cars.reduce((a, c) => a + c.ai!.mistakes, 0)}; repairs used ${cars.filter(c => c.repairUsed).length}`);
+  console.log(`finished ${cars.filter(c => c.finished).length}/20; overtakes ${overtakes}; car-to-car incidents ${inc.length} (hard ones, > 3 m/s: ${hard.length}); retired ${cars.filter(c => c.out).length}; mistakes ${cars.reduce((a, c) => a + (c.ai?.mistakes ?? 0), 0)}; repairs used ${cars.filter(c => c.repairUsed).length}`);
   for (const x of inc.slice(0, 12)) console.log(`  contact t=${x.t0.toFixed(1)}-${x.t1.toFixed(1)} ${x.a}-${x.b} ${(x.imp / 800).toFixed(1)} m/s x${x.n}`);
   console.log(`physics step with 20 cars: ${(stepMs / steps).toFixed(3)} ms average (${steps} steps) -> ${(stepMs / steps * 120 / 10).toFixed(1)} % of one CPU core at 120 steps/s`);
 }
