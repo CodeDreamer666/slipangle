@@ -11,7 +11,7 @@ import { createEnv, Env } from './env';
 import { buildTrackData, buildTrackVisuals, Track, ROAD_HALF, KERB_W, CIRCUITS, circuitName } from './track';
 import { roundColour, circuitOutline, outlineSvg, countryCode } from './look';
 import { buildCar, triangleCount, CarVisual, addCarLods, instanceCar, Livery } from './carModel';
-import { Race, RacingLine, RaceCar } from './race';
+import { Race, RacingLine, RaceCar, DnfWatch } from './race';
 import { DRIVERS, TEAMS } from './teams';
 import { Vehicle, Inputs } from './vehicle';
 import { Input } from './input';
@@ -26,10 +26,14 @@ import { AutoDriver } from './driver';
 import { CREDITS_HTML } from './credits';
 import { LD, loadInfo, saveLoadInfo, takeNextKick, showForReload, paint } from './loadscreen';
 import {
-  GPState, loadGP, saveGP, newGP, TYRES, tyre, WEATHER_NAME, POINTS, RACE_MONEY, FINAL_PRIZE, UPGRADES, upgradeEffect,
-  standings, aiTyre, money, GP_LAPS, Weather, TyreId,
+  GPState, loadGP, saveGP, newGP, POINTS, RACE_MONEY, FINAL_PRIZE, UPGRADES, upgradeEffect, NO_UPGRADES,
+  standings, money, GP_LAPS, TyreId, planRound, finishRound, payFinal, resOf, pickOf,
 } from './grandprix';
+import { TYRES, tyre, tyreGrip, bestTyre, gripPct, Conditions, Wetness, WET_NAME, TEMP_NAME, WETNESS, wetLook } from './tyres';
+import { buyUpgrade, upgradeCost } from './aiStrategy';
 
+/** Conditions outside a Grand Prix: a dry, mild track (the car keeps its plain grip there). */
+const PLAIN: Conditions = { temp: 28, band: 'moderate', wet: 'dry' };
 type Mode = 'menu' | 'tt' | 'race';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -178,9 +182,9 @@ class Game {
   gpRace = false; gpDone = false;
   repairArmed = false; repairUsed = false; pendingRepair = false;
   /** Out of the race or run (DNF): the car is wrecked, lost two wheels, is upside down or is stuck. */
-  dnf = false; private flipT = 0; private stuckT = 0;
-  weather: Weather = 'dry';
-  gpTyre: TyreId = 'medium'; gpRepair = false;
+  dnf = false; private dnfWatch = new DnfWatch();
+  wetness: Wetness = 'dry';
+  gpTyre: TyreId | null = null; gpRepair = false;
 
   constructor(public scene: Scene, public env: Env, public T: Track, public car: CarVisual, public tex: { smokeTex: Texture; sparkTex: Texture; concreteN: Texture }) {
     this.vehicle = new Vehicle(scene, car, T, { steering: true, abs: true, tc: true });
@@ -467,7 +471,7 @@ class Game {
     this.cam.orbit = true; this.cam.orbitAngle = Math.atan2(s.tx, s.tz) + 0.55;
     this.cam.snap(this.car.root);
     $('bestLine').innerHTML = isFinite(this.best) ? `<span class="lbl">Best lap</span> <span class="num">${fmt(this.best)}</span>` : '';
-    this.setWeather('dry');
+    this.setWetness('dry');
     const g = this.gp;
     $('gpSub').textContent = g && g.round < g.calendar.length ? `Round ${g.round + 1} of ${g.calendar.length}: ${circuitName(g.calendar[g.round].circuit)}` : '20 real circuits, 2 laps each';
     ($('gpBtn') as HTMLButtonElement).focus();
@@ -479,13 +483,13 @@ class Game {
     this.parkAi();
     this.hideAll(); show('hud'); $('keysHint').style.opacity = '1'; setTimeout(() => { $('keysHint').style.opacity = '0'; }, 6000);
     show('deltaBox');
-    this.fitCar('medium', 'dry', null); this.gpRace = false;
+    this.fitCar(null, PLAIN, null); this.gpRace = false;
     const s = this.T.sample(this.T.length - 10);
     this.vehicle.reset(new Vector3(s.x, 0.03, s.z), Math.atan2(s.tx, s.tz));
     this.hint = s.i; this.lastD = this.T.length - 10;
     this.lapRunning = false; this.lapTime = 0; this.lapDist = 0; this.lapValid = true; this.curSplits = []; this.lastLap = Infinity;
     this.fx.clearSkids();
-    this.cam.orbit = false; this.camMode = settings.camera; this.cam.mode = this.camMode as any; this.dnf = false; this.flipT = 0; this.stuckT = 0;
+    this.cam.orbit = false; this.camMode = settings.camera; this.cam.mode = this.camMode as any; this.dnf = false; this.dnfWatch.reset();
     this.cam.snap(this.car.root);
     this.input.reset();
     canvas.focus();
@@ -596,14 +600,8 @@ class Game {
     const r = this.race;
     if (mode === 'race') { if (!r || r.phase === 'grid' || r.phase === 'lights' || r.player!.finished) return; }
     else if (mode !== 'tt') return;
-    const v = this.vehicle;
-    const wheelsOff = (['wFR', 'wFL', 'wRR', 'wRL'] as const).filter(k => v.detached.has(k)).length;
-    const q = this.car.root.rotationQuaternion; const up = q ? 1 - 2 * (q.x * q.x + q.z * q.z) : 1;
-    this.flipT = up < 0.3 ? this.flipT + dt : 0;
-    const trying = this.inputs.throttle > 0.3 || this.inputs.brake > 0.3;
-    this.stuckT = v.speed < 1.5 && trying ? this.stuckT + dt : 0;
-    const why = v.bodyDamage >= 0.9 ? 'the car is wrecked' : wheelsOff >= 2 ? 'the car lost two wheels'
-      : this.flipT > 3 ? 'the car is on its side or upside down' : this.stuckT > 12 ? 'the car is stuck' : '';
+    // the same rules as the AI cars (race.ts)
+    const why = this.dnfWatch.check(this.vehicle, dt, this.inputs.throttle > 0.3 || this.inputs.brake > 0.3);
     if (why) this.retire(why);
   }
   retire(why: string) {
@@ -677,7 +675,7 @@ class Game {
       if (quality !== 'low') for (const m of vis.allMeshes) this.env.addCaster(m);   // no AI shadows on Low
       vis.root.metadata = { carIdx: i };
       const v = new Vehicle(this.scene, vis, this.T, { steering: true, abs: true, tc: true });
-      v.damage = false;
+      v.damage = true;   // the AI cars break and retire like the player's
       this.lerp.add(vis.root, () => v.body);
       this.hookAi(v);
       this.aiCars.push({ vis, v });
@@ -740,36 +738,43 @@ class Game {
     mode = 'race'; paused = false; timeScale = 1; this.autoOn = false;
     this.hideAll(); show('hud'); show('deltaBox', false); show('posBox'); show('tower'); show('lights');
     $('keysHint').style.opacity = '1'; setTimeout(() => { $('keysHint').style.opacity = '0'; }, 6000);
-    const w: Weather = gpOn ? g!.calendar[g!.round].weather : 'dry';
-    this.fitCar(gpOn ? g!.pick!.tyre : 'medium', w, gpOn ? g : null);
+    const cond: Conditions = gpOn ? g!.calendar[g!.round] : PLAIN;
+    this.fitCar(gpOn ? g!.pick!.tyre : null, cond, gpOn ? g : null);
     this.raceLaps = gpOn ? GP_LAPS : 3;
     this.repairArmed = gpOn && g!.pick!.repair && g!.repairs > 0; this.repairUsed = false; this.pendingRepair = false; this.gpDone = false;
     const race = new Race(this.T, this.raceLaps, this.raceLine);
-    race.keepDamage = gpOn;   // in a Grand Prix only a repair fixes the car; R just puts it back on the track
+    race.keepDamage = gpOn;   // in a Grand Prix only a repair fixes the car
+    race.wet = WETNESS.indexOf(cond.wet) / 4;
     race.add(DRIVERS[0], this.vehicle, false, 0);
+    if (gpOn) planRound(g!);   // the AI drivers' picks for this round (already made when the round was shown)
     this.aiCars.forEach((c, k) => {
       c.v.body.setMotionType(PhysicsMotionType.DYNAMIC);
       c.vis.root.setEnabled(true);
-      const rc = race.add(DRIVERS[k + 1], c.v, true, k + 1 + Math.floor(Math.random() * 1000));
-      // the others' tyres: the right ones for the weather, some on a slower dry tyre
-      const grip = tyre(gpOn ? aiTyre(w, (k + 1) * 7 + g!.round * 13) : 'medium').grip[w];
-      c.v.gripMul = grip; rc.ai!.setGrip(grip);
+      const d = k + 1;
+      const rc = race.add(DRIVERS[d], c.v, true, d + Math.floor(Math.random() * 1000));
+      // each AI car on the tyre and upgrades its own championship bought, with the same grip sums as yours
+      const pick = gpOn ? pickOf(g!, d) : null;
+      if (gpOn && pick) {
+        const res = resOf(g!, d);
+        race.fit(rc, { gripMul: tyreGrip(pick.tyre, cond), ...upgradeEffect(res.upgrades) });
+        rc.repairArmed = pick.repair && res.repairs > 0;
+      } else race.fit(rc, { gripMul: 1 });
     });
+    race.onRetire = c => { if (mode === 'race' && !this.dnf) this.flash(`${c.driver.name} is out: ${c.why}.`, 2.5); };
     let order: number[];
     if (gpOn && g!.round > 0) order = standings(g!);   // later rounds: the grid lines up in championship order
     else {
-      // a short "qualifying": faster drivers mostly start further up, you start tenth
-      const ai = race.cars.filter(c => c.ai).sort((a, b) => (b.driver.pace + Math.random() * 0.012) - (a.driver.pace + Math.random() * 0.012));
-      order = ai.map(c => c.idx); order.splice(9, 0, 0);
+      // a short "qualifying": the better fitted cars mostly start further up, you start tenth
+      order = race.qualifying().filter(i => i !== 0); order.splice(9, 0, 0);
     }
     race.start(order);
-    if (gpOn) setTimeout(() => { if (mode === 'race') this.flash(`${tyre(g!.pick!.tyre).name} tyres in the ${WEATHER_NAME[w].toLowerCase()}. ${this.repairArmed ? 'One repair on board.' : 'No repair on board.'}`, 4); }, 300);
+    if (gpOn) setTimeout(() => { if (mode === 'race') this.flash(`${tyre(g!.pick!.tyre).name} tyres, ${cond.temp}°C, ${WET_NAME[cond.wet].toLowerCase()} track. ${this.repairArmed ? 'One repair on board.' : 'No repair on board.'}`, 4); }, 300);
     for (const c of race.cars) c.v.syncVisuals();
     race.onContact = null;
     this.race = race; this.raceEndT = -1; this.resultT = 0; this.towerT = 0;
     this.hint = race.cars[0].hint;
     this.fx.clearSkids();
-    this.cam.orbit = false; this.camMode = settings.camera; this.cam.mode = this.camMode as any; this.dnf = false; this.flipT = 0; this.stuckT = 0;
+    this.cam.orbit = false; this.camMode = settings.camera; this.cam.mode = this.camMode as any; this.dnf = false; this.dnfWatch.reset();
     this.cam.snap(this.car.root);
     this.input.reset();
     // minimap dots for the other cars
@@ -862,18 +867,19 @@ class Game {
   }
 
   // ---------------- Grand Prix
-  /** Fit the player's car: tyre grip for the weather, and the Grand Prix upgrades (none outside a Grand Prix). */
-  fitCar(t: TyreId, w: Weather, g: GPState | null) {
-    this.setWeather(w);
-    this.vehicle.gripMul = tyre(t).grip[w];
-    Object.assign(this.vehicle, upgradeEffect(g ? g.upgrades : { engine: 0, aero: 0, brakes: 0, gearbox: 0 }));
+  /** Fit the player's car: tyre grip for the track temperature and wetness, and the Grand Prix upgrades. Outside a
+   *  Grand Prix the car keeps its plain grip, so lap records stay comparable. */
+  fitCar(t: TyreId | null, c: Conditions, g: GPState | null) {
+    this.setWetness(c.wet);
+    this.vehicle.gripMul = t ? tyreGrip(t, c) : 1;
+    Object.assign(this.vehicle, upgradeEffect(g ? g.upgrades : NO_UPGRADES()));
   }
-  /** Light, sky and road for the weather: a wet road is darker and shinier. */
-  setWeather(w: Weather) {
-    this.weather = w; this.env.setWeather(w);
+  /** Light, sky and road for the wetness: a wet road is darker and shinier. */
+  setWetness(w: Wetness) {
+    this.wetness = w; const look = wetLook(w); this.env.setWeather(look.sky);
     const road = this.scene.getMaterialByName('asphalt') as PBRMaterial | null;
     if (road) {
-      const k = w === 'wet' ? 1 : w === 'damp' ? 0.5 : 0;
+      const k = look.road;
       road.albedoColor = new Color3(1 - 0.38 * k, 1 - 0.38 * k, 1 - 0.34 * k);
       road.roughness = 1 - 0.42 * k; road.metallicF0Factor = 0.55 + 0.3 * k;
     }
@@ -886,22 +892,23 @@ class Game {
     this.parkAi();
     show('menu', false); show('gpShop', false); show('gpEnd', false); show('gp');
     const next = g.calendar[g.round];
-    this.setWeather(next.weather);
-    // default tyre: the best one left for this weather
-    const left = TYRES.filter(t => g.tyres[t.id] > 0);
-    if (!g.tyres[this.gpTyre] || this.gpTyreRound !== g.round) {
-      this.gpTyre = (left.slice().sort((a, b) => b.grip[next.weather] - a.grip[next.weather])[0] ?? TYRES[1]).id;
-      this.gpRepair = false; this.gpTyreRound = g.round;
-    }
+    this.setWetness(next.wet);
+    // the AI drivers make their own plans for this round (tyre, repair, upgrades) under the same rules as you
+    planRound(g); saveGP(g);
+    // you pick your tyre yourself: the best one is marked, nothing is chosen or used up for you
+    if (this.gpTyreRound !== g.round) { this.gpTyre = null; this.gpRepair = false; this.gpTyreRound = g.round; }
+    if (this.gpTyre && g.tyres[this.gpTyre] <= 0) this.gpTyre = null;
     this.renderGP();
   }
   private gpTyreRound = -1;
   renderGP() {
-    const g = this.gp!; const next = g.calendar[g.round]; const w = next.weather;
-    const best = Math.max(...TYRES.map(t => t.grip[w]));
+    const g = this.gp!; const next = g.calendar[g.round]; const w = next.wet;
+    const best = bestTyre(next, g.tyres);
     $('gpRound').textContent = `Round ${g.round + 1} of ${g.calendar.length}`;
     $('gpCountry').textContent = circuitName(next.circuit);
-    $('gpWeather').textContent = WEATHER_NAME[w]; $('gpWeather').className = 'wx ' + w;
+    $('gpWeather').textContent = WET_NAME[w]; $('gpWeather').className = 'wx ' + w;
+    $('gpTemp').textContent = `${next.temp}°C track`; $('gpTemp').className = 'wx tc ' + next.band;
+    $('gpTemp').title = `${TEMP_NAME[next.band]} track temperature`;
     // the next round is drawn as its race poster: the host country's colour and the circuit as one thick line
     const [bg, ink] = roundColour(next.circuit);
     const gpEl = $('gp'); gpEl.style.setProperty('--round', bg); gpEl.style.setProperty('--round-ink', ink);
@@ -914,16 +921,23 @@ class Game {
     const tb = $('gpTyres'); tb.innerHTML = '';
     for (const t of TYRES) {
       const b = document.createElement('button');
-      b.className = 'tyre' + (t.id === this.gpTyre ? ' on' : '');
+      const grip = tyreGrip(t.id, next);
+      b.className = 'tyre' + (t.id === this.gpTyre ? ' on' : '') + (t.id === best ? ' best' : '');
       b.disabled = g.tyres[t.id] <= 0;
-      b.innerHTML = `<i style="border-color:${t.colour}">${t.short}</i><span>${t.name}</span><b class="num">${g.tyres[t.id]} left</b>`;
+      b.innerHTML = `${t.id === best ? '<em>Best</em>' : ''}<i style="border-color:${t.colour}">${t.short}</i><span>${t.name}</span>` +
+        `<b class="grip num">${gripPct(grip).toFixed(1)}%</b><b class="num">${g.tyres[t.id]} ${g.tyres[t.id] === 1 ? 'set' : 'sets'} left</b>`;
+      b.setAttribute('aria-label', `${t.name}: ${gripPct(grip).toFixed(1)}% grip, ${g.tyres[t.id]} sets left${t.id === best ? ', best available' : ''}`);
       b.onclick = () => { this.gpTyre = t.id; this.renderGP(); };
       tb.appendChild(b);
     }
-    const tg = tyre(this.gpTyre).grip[w];
-    const pct = Math.round((1 - tg / best) * 100);
-    $('gpTyreNote').textContent = pct <= 0 ? `${tyre(this.gpTyre).name} is the fastest tyre in these conditions.` :
-      `${tyre(this.gpTyre).name} has about ${pct}% less grip here than the best tyre for ${WEATHER_NAME[w].toLowerCase()} conditions.`;
+    const bestName = best ? tyre(best).name : 'none';
+    if (!this.gpTyre) $('gpTyreNote').textContent = `Pick a tyre to start. Best available here: ${bestName}.`;
+    else {
+      const pct = best ? Math.round((1 - tyreGrip(this.gpTyre, next) / tyreGrip(best, next)) * 1000) / 10 : 0;
+      $('gpTyreNote').textContent = pct <= 0 ? `${tyre(this.gpTyre).name} is the best tyre you have for these conditions.` :
+        `${tyre(this.gpTyre).name} has ${pct}% less grip here than your best available tyre, ${bestName}.`;
+    }
+    $<HTMLButtonElement>('gpGo').disabled = !this.gpTyre;
     const rp = $<HTMLInputElement>('gpRepair');
     rp.checked = this.gpRepair && g.repairs > 0; rp.disabled = g.repairs <= 0;
     rp.onchange = () => { this.gpRepair = rp.checked; };
@@ -939,15 +953,17 @@ class Game {
     html = '';
     g.calendar.forEach((c, k) => {
       const res = g.results[k]; const [cb, ci] = roundColour(c.circuit); const nm = circuitName(c.circuit);
-      const tip = `Round ${k + 1}, ${nm}, ${WEATHER_NAME[c.weather].toLowerCase()}${res ? `, you were P${res.myPos} on ${tyre(res.tyre).name.toLowerCase()}` : ''}`;
-      html += `<div class="cal ${c.weather}${k === g.round ? ' next' : ''}${res ? ' done' : ''}" style="--c:${cb};--ci:${ci}" title="${tip}" aria-label="${tip}">` +
-        `<span class="k">${k + 1}</span>${outlineSvg(c.circuit, 'mini')}<span class="r">${res ? `P${res.myPos}` : countryCode(c.circuit)}</span></div>`;
+      const tip = `Round ${k + 1}, ${nm}, ${c.temp}°C, ${WET_NAME[c.wet].toLowerCase()}${res ? `, you were ${res.out?.includes(0) ? 'out (DNF)' : `P${res.myPos}`} on ${tyre(res.tyre).name.toLowerCase()}` : ''}`;
+      html += `<div class="cal ${c.wet}${k === g.round ? ' next' : ''}${res ? ' done' : ''}" style="--c:${cb};--ci:${ci}" title="${tip}" aria-label="${tip}">` +
+        `<span class="k">${k + 1}</span>${outlineSvg(c.circuit, 'mini')}<span class="r">${res ? (res.out?.includes(0) ? 'DNF' : `P${res.myPos}`) : countryCode(c.circuit)}</span>` +
+        `<span class="t ${c.band}">${c.temp}°</span></div>`;
     });
     $('gpCal').innerHTML = html;
     $('gpLoadNote').textContent = next.circuit !== this.T.id ? `${circuitName(next.circuit)} loads when you start.` : '';
   }
   gpStart() {
     const g = this.gp!; const next = g.calendar[g.round];
+    if (!this.gpTyre || g.tyres[this.gpTyre] <= 0) { this.renderGP(); return; }   // pick a tyre first
     g.pick = { tyre: this.gpTyre, repair: this.gpRepair && g.repairs > 0 }; saveGP(g);
     if (next.circuit !== this.T.id) {
       settings.circuit = next.circuit; saveSettings(settings);
@@ -966,16 +982,12 @@ class Game {
     const r = this.race; const g = this.gp;
     if (!r || !g || !g.pick || this.gpDone) { this.openGP(); return; }
     this.gpDone = true;
+    // car index = driver index (the player is 0); every driver gets points and money, and uses up a tyre set and a
+    // repair if it was used, under the same rules
     const order = r.cars.slice().sort((a, b) => a.pos - b.pos).map(c => c.idx);
-    const isOut = (d: number) => !!r.cars.find(c => c.idx === d)?.out;
-    order.forEach((d, k) => { if (!isOut(d)) g.points[d] += POINTS[k] ?? 0; });
-    const myPos = order.indexOf(0) + 1;
-    const earned = isOut(0) ? 0 : RACE_MONEY[myPos - 1];
-    g.money += earned;
-    g.tyres[g.pick.tyre] = Math.max(0, g.tyres[g.pick.tyre] - 1);
-    if (this.repairUsed) g.repairs = Math.max(0, g.repairs - 1);
-    g.results.push({ order, myPos, tyre: g.pick.tyre, points: isOut(0) ? 0 : POINTS[myPos - 1] ?? 0, money: earned });
-    g.round++; g.pick = null;
+    const out = new Set(r.cars.filter(c => c.out).map(c => c.idx));
+    const used = r.cars.map(c => c.ai ? c.repairUsed : this.repairUsed);
+    finishRound(g, order, out, used);
     saveGP(g);
     this.gpRace = false;
     this.openGP();
@@ -985,7 +997,7 @@ class Game {
     if (mode !== 'menu') this.enterMenu();
     this.parkAi();
     const st = standings(g); const place = st.indexOf(0) + 1;
-    if (!g.finalPaid) { g.finalPaid = true; g.money += FINAL_PRIZE[place - 1]; saveGP(g); }
+    if (!g.finalPaid) { payFinal(g); saveGP(g); }   // every driver's season prize
     show('menu', false); show('gp', false); show('gpShop', false); show('gpEnd');
     $('gpEndPos').textContent = `P${place}`;
     $('gpEndNote').textContent = `${g.points[0]} points over ${g.calendar.length} races. Your prize for P${place}: ${money(FINAL_PRIZE[place - 1])}. You finish with ${money(g.money)}.`;
@@ -1000,13 +1012,13 @@ class Game {
     $('shopMoney').textContent = money(g.money);
     const list = $('shopList'); list.innerHTML = '';
     for (const u of UPGRADES) {
-      const lvl = g.upgrades[u.id]; const cost = u.cost[lvl];
+      const lvl = g.upgrades[u.id]; const cost = upgradeCost(g, u.id);
       const row = document.createElement('div'); row.className = 'shoprow';
       row.innerHTML = `<div class="sh"><b>${u.name}</b><span class="pips">${[0, 1, 2].map(k => `<i class="${k < lvl ? 'on' : ''}"></i>`).join('')}</span></div><div class="note">${u.what}</div>`;
       const b = document.createElement('button'); b.className = 'btn' + (cost !== undefined && g.money >= cost ? ' primary' : '');
       b.textContent = cost === undefined ? 'Fully upgraded' : `Buy level ${lvl + 1} for ${money(cost)}`;
       b.disabled = cost === undefined || g.money < cost;
-      b.onclick = () => { if (cost === undefined || g.money < cost) return; g.money -= cost; g.upgrades[u.id]++; saveGP(g); this.openShop(); };
+      b.onclick = () => { if (buyUpgrade(g, u.id)) { saveGP(g); this.openShop(); } };
       row.appendChild(b); list.appendChild(row);
     }
   }

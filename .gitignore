@@ -26,3 +26,5 @@ src/generated/
 .controls-test.mjs
 .cockpit-view.mjs
 .cockpit-dump.json
+.gp-test.mjs
+.ai-test.mjs

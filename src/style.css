@@ -219,10 +219,15 @@ svg.mini circle { display: none; }
 #gpMap circle { fill: var(--round); stroke: var(--round-ink); stroke-width: 1.6; }
 /* weather tags: plain words on a flat colour; rain is blue */
 .wx { display: inline-block; padding: 1px 8px; font-size: 13px; font-weight: 700; background: rgba(255, 255, 255, 0.9); color: #15171b; }
+.wx.slight { background: #c9d4df; color: #15171b; }
 .wx.damp { background: #7d8da0; color: #fff; }
 .wx.wet { background: var(--blue); color: #fff; }
+.wx.vwet { background: #1c3f8f; color: #fff; }
+/* track temperature: cold blue, moderate plain, hot orange */
+.wx.tc.cold { background: #bfe0ff; color: #0f2a45; }
+.wx.tc.hot { background: #ff9a3c; color: #2a1300; }
 /* tyre sets: the sidewall colour as a ring, like the real compound markings */
-#gpTyres { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+#gpTyres { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; padding-top: 8px; }
 .tyre { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 2px 7px; border: 1px solid var(--rule); background: transparent; color: var(--text); font-size: 12px; cursor: pointer; }
 .tyre i { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; border: 5px solid; background: #1b1d22; font-style: normal; font-family: var(--sign); font-size: 14px; font-weight: 800; color: #fff; }
 .tyre b { font-weight: 500; color: var(--text-2); }
@@ -230,6 +235,13 @@ svg.mini circle { display: none; }
 .tyre.on { background: var(--red); border-color: var(--red); color: #fff; }
 .tyre.on b { color: rgba(255, 255, 255, 0.85); }
 .tyre:disabled { opacity: 0.35; cursor: default; }
+.tyre { position: relative; }
+.tyre b.grip { font-size: 14px; font-weight: 800; color: var(--text); }
+.tyre.on b.grip { color: #fff; }
+/* the best tyre you have left for these conditions: marked, never picked for you */
+.tyre.best { border-color: #2fbf71; box-shadow: inset 0 0 0 1px #2fbf71; }
+.tyre em { position: absolute; top: -8px; left: 50%; transform: translateX(-50%); padding: 1px 6px; background: #2fbf71; color: #06210f; font-style: normal; font-size: 10px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; }
+#gpGo:disabled { opacity: 0.45; cursor: default; }
 .gpmoney { display: flex; align-items: baseline; justify-content: space-between; padding: 6px 2px 8px; border-bottom: 2px solid var(--red); }
 .gpmoney .num { font-size: 32px; font-weight: 800; color: #fff; }
 .gpside .btnrow .btn { border: 1px solid var(--rule); }
@@ -249,8 +261,13 @@ svg.mini circle { display: none; }
 .cal.done { opacity: 0.5; }
 .cal.next { outline: 3px solid var(--red); outline-offset: 1px; }
 .cal::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; }
+.cal.slight::after { background: #c9d4df; }
 .cal.damp::after { background: #7d8da0; }
-.cal.wet::after { background: var(--blue); }
+.cal.wet::after { background: var(--blue); height: 4px; }
+.cal.vwet::after { background: #1c3f8f; height: 5px; }
+.cal .t { font-size: 10px; font-weight: 700; padding: 0 3px; margin-bottom: 1px; }
+.cal .t.cold { background: #bfe0ff; color: #0f2a45; }
+.cal .t.hot { background: #ff9a3c; color: #2a1300; }
 .shoprow { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; border-top: 1px solid var(--rule); }
 .shoprow .sh { display: flex; justify-content: space-between; align-items: center; font-size: 17px; }
 .pips { display: flex; gap: 3px; }

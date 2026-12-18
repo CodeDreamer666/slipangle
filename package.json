@@ -20,6 +20,9 @@
     "car": "rolldown tools/car-test.ts --platform node --format esm --file .car-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .car-test.mjs",
     "wheel": "rolldown tools/wheel-test.ts --platform node --format esm --file .wheel-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .wheel-test.mjs",
     "controls": "rolldown tools/controls-test.ts --platform node --format esm --file .controls-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .controls-test.mjs",
+    "gp-test": "rolldown tools/gp-test.ts --platform node --format esm --file .gp-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .gp-test.mjs",
+    "ai-test": "rolldown tools/ai-test.ts --platform node --format esm --file .ai-test.mjs -e @babylonjs/core -e @babylonjs/havok && node .ai-test.mjs",
+    "test": "npm run gp-test && npm run ai-test",
     "cockpitview": "rolldown tools/cockpit-view.ts --platform node --format esm --file .cockpit-view.mjs -e @babylonjs/core -e @babylonjs/havok && node .cockpit-view.mjs"
   },
   "dependencies": {

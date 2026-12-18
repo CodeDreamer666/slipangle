@@ -1,13 +1,15 @@
 // Race mode core: racing line, AI drivers, grid, start lights, positions and finish. No DOM here, so the headless
 // race test (tools/race-test.ts) runs exactly this code.
-import { Vector3, Quaternion } from '@babylonjs/core';
+import { Vector3, Quaternion, PhysicsMotionType } from '@babylonjs/core';
 import { Track, ROAD_HALF, KERB_W } from './track';
 import { Vehicle, Inputs, steerLock } from './vehicle';
 import { CAR } from './carModel';
 import { Driver } from './teams';
+import { traits, MISTAKES } from './personality';
+import { seeded } from './tyres';
 
 const G = 9.81;
-const KA = 1.225 * 4.6 / (2 * 800);   // downforce per kg per (m/s)^2 — same numbers as the car (CLA 4.6, 800 kg)
+const KA0 = 1.225 * 4.6 / (2 * 800);  // downforce per kg per (m/s)^2 — same numbers as the car (CLA 4.6, 800 kg)
 const KD = 1.225 * 1.30 / (2 * 800);  // drag
 const LINE_W = ROAD_HALF - 0.75;      // racing line may put the outer wheels onto the kerb edge
 const LANE_W = ROAD_HALF - 0.95;      // limit for overtaking lines
@@ -64,21 +66,6 @@ export class RacingLine {
       relax(i, (4 * (a[0] + b[0]) - a2[0] - b2[0]) / 6, (4 * (a[1] + b[1]) - a2[1] - b2[1]) / 6, 0.35);
     }
   }
-  /** The same line driven a little differently, for one driver: a bit narrower through the bends and a slow sway
-   *  across the road on the straights, so the cars do not all sit on one line. */
-  style(seed: number): RacingLine {
-    const r = (k: number) => { const x = Math.sin(seed * 78.233 + k * 37.719) * 43758.5453; return x - Math.floor(x); };
-    const T = this.T, L = T.length, n = this.n, lat = new Float32Array(n);
-    const tight = r(1) * 0.22;
-    const w = [[0.5 + r(2) * 0.9, 250 + r(3) * 300, r(4) * 6.28], [r(5) * 0.7, 600 + r(6) * 500, r(7) * 6.28]]
-      .map(([a, len, ph]) => [a, 2 * Math.PI * Math.round(L / len) / L, ph]); // whole waves per lap, so the lap joins up
-    for (let i = 0; i < n; i++) {
-      const base = this.lat[i] * (1 - tight), d = T.dist[i];
-      let sway = 0; for (const [a, f, ph] of w) sway += a * Math.sin(d * f + ph);
-      lat[i] = base + sway * (1 - Math.abs(base) / LINE_W);   // sway fades out where the line touches the edge
-    }
-    return new RacingLine(T, lat);
-  }
   /** lateral offset of the line at track distance d (interpolated) */
   latAt(d: number): number {
     const T = this.T; const L = T.length; d = ((d % L) + L) % L;
@@ -87,7 +74,8 @@ export class RacingLine {
     return this.lat[i] + (this.lat[j] - this.lat[i]) * t;
   }
   /** Speed the car can hold on the line at each point, for a driver using `mu` of grip. */
-  profile(mu: number, brakeMu: number, accel = true): Float32Array {
+  profile(mu: number, brakeMu: number, accel = true, car: { down: number; power: number } = { down: 1, power: 1 }): Float32Array {
+    const KA = KA0 * car.down;
     const T = this.T, n = T.n; const v = new Float32Array(n);
     const ds = new Float32Array(n);
     for (let i = 0; i < n; i++) {
@@ -116,14 +104,13 @@ export class RacingLine {
       const aTot = mu * (G + KA * vi * vi) * 0.62;
       const aLat = vi * vi * Math.abs(this.k[i]);
       const aGrip = Math.sqrt(Math.max(0, aTot * aTot - aLat * aLat));
-      const aPow = 0.93 * 746000 / (800 * Math.max(vi, 6));
+      const aPow = 0.93 * 746000 * car.power / (800 * Math.max(vi, 6));
       const acc = Math.max(0.5, Math.min(aGrip, aPow) - KD * vi * vi);
       v[j] = Math.min(v[j], Math.sqrt(vi * vi + 2 * acc * ds[i]));
     }
     return v;
   }
 }
-
 export interface RaceCar {
   idx: number;
   driver: Driver;
@@ -134,15 +121,47 @@ export interface RaceCar {
   prog: number;          // metres covered since the start line (negative on the grid)
   lastD: number;
   finished: boolean; finishT: number;
-  /** Out of the race (DNF): the car is wrecked or stuck. outT is when it retired. */
-  out: boolean; outT: number;
+  /** Out of the race (DNF): the car is wrecked or stuck. outT is when it retired, why says what happened. */
+  out: boolean; outT: number; why: string;
+  /** a retired AI car is taken off the track a few seconds after it stops */
+  hidden: boolean;
   pos: number;           // 1-based position
   bestLap: number; lastLap: number; lapStart: number; lapsDone: number;
   stuckT: number; respawns: number; contacts: number;
+  /** the same retirement rules for every car */
+  dnf: DnfWatch;
+  /** Grand Prix repair: armed if the driver brought one; it fixes the car once, the first time it is badly hurt. */
+  repairArmed: boolean; repairUsed: boolean; pendingRepair: boolean;
 }
 
-/** One AI driver: follows its own version of the racing line at its own pace, races other cars and gets itself out
- *  of trouble. */
+/** The car's own numbers the driver plans with: tyre and weather grip, and its engine, aero and brake upgrades. */
+export interface CarSpec { grip: number; power: number; down: number; brake: number; }
+/** What the car carries into a race (the vehicle's multipliers). */
+export interface CarFit { gripMul: number; powerMul?: number; downMul?: number; dragUp?: number; brakeMul?: number; shiftDip?: number; }
+
+/** Retirement, the same for the player and the AI: out when the car is wrecked, lost two wheels, has been upside
+ *  down or on its side for 3 s, or cannot move for 12 s while the driver presses gas or brake. There is no reset. */
+export class DnfWatch {
+  flipT = 0; stuckT = 0;
+  reset() { this.flipT = 0; this.stuckT = 0; }
+  /** Returns why the car is out, or '' if it is still running. */
+  check(v: Vehicle, dt: number, trying: boolean): string {
+    const wheelsOff = (['wFR', 'wFL', 'wRR', 'wRL'] as const).filter(k => v.detached.has(k)).length;
+    const q = v.vis.root.rotationQuaternion; const up = q ? 1 - 2 * (q.x * q.x + q.z * q.z) : 1;
+    this.flipT = up < 0.3 ? this.flipT + dt : 0;
+    this.stuckT = v.speed < 1.5 && trying ? this.stuckT + dt : 0;
+    return v.bodyDamage >= 0.9 ? 'the car is wrecked' : wheelsOff >= 2 ? 'the car lost two wheels'
+      : this.flipT > 3 ? 'the car is on its side or upside down' : this.stuckT > 12 ? 'the car is stuck' : '';
+  }
+}
+
+const MU0 = Number((globalThis as any).process?.env?.AI_MU) || 1.84;    // every driver uses the whole grip of the car
+const BMU0 = Number((globalThis as any).process?.env?.AI_BMU) || 1.66;
+type Mistake = '' | 'lateBrake' | 'missApex' | 'loseControl';
+
+/** One AI driver: follows the racing line at the car's full pace, races other cars in its own style (aggression,
+ *  defensiveness, consistency) and gets itself out of trouble. Every driver has the same base pace: only the car
+ *  (upgrades, tyres, damage), traffic and mistakes make one faster than another. */
 export class AIDriver {
   prof: Float32Array;
   brk: Float32Array;
@@ -151,29 +170,62 @@ export class AIDriver {
   passSide = 1; moving = false; switched = false;   // which side I go for, whether I have pulled out, cut back once
   private shutT = 0; private holdUntil = -1;         // how long the gap has been shut; keep my lane until then
   lastDefend = -10; defendOff = 0; waitRejoin = false; waitT = 0;
-  mu: number; brakeMu: number;
+  mu = MU0; brakeMu = BMU0; ka = KA0;
+  /** the car as fitted for this race; damage is taken off this while racing */
+  base: CarSpec = { grip: 1, power: 1, down: 1, brake: 1 };
+  private dmgKey = '';
   dbg = '';
   forceOff: number | null = null; // tests only: drive a fixed distance off the racing line
   react: number;
-  vary = 1;
-  private varyT = 0;
-  constructor(public line: RacingLine, public pace: number, seed: number) {
-    // grip the driver dares to use: a top driver gets right to the car's limit, slower ones leave a margin
-    this.mu = (Number((globalThis as any).process?.env?.AI_MU) || 1.84) * pace;
-    this.brakeMu = (Number((globalThis as any).process?.env?.AI_BMU) || 1.66) * pace;
-    const r = Math.sin(seed * 12.9898) * 43758.5453; const f = r - Math.floor(r);
-    this.react = 0.16 + f * 0.16;
-    // some drivers brake a little earlier than others
-    this.brakeMu *= 0.96 + ((f * 7.31) % 1) * 0.05;
-    this.prof = line.profile(this.mu, this.brakeMu);
-    this.brk = line.profile(this.mu, this.brakeMu, false);
+  agg: number; def: number; con: number;
+  /** wetness of the track, 0 (dry) to 1 (very wet): set by the race, makes mistakes likelier */
+  wet = 0;
+  // ---- mistakes: rolled once per corner, from consistency and the situation
+  mistakes = 0; mistakeLog: Mistake[] = [];
+  private rolledUntil = -1e9; private mistake: Mistake = ''; private bendStart = 0; private bendEnd = 0; private bendSide = 0;
+  private loseUntil = -1;
+  // ---- getting unstuck: back away from a wall, then drive on
+  private slowT = 0; private revUntil = -1; reversals = 0;
+  private rand: () => number;
+
+  constructor(public line: RacingLine, seed: number, t: { agg: number; def: number; con: number } = { agg: 0.6, def: 0.6, con: 0.7 }) {
+    this.agg = t.agg; this.def = t.def; this.con = t.con;
+    this.rand = seeded(Math.floor(seed * 7919) + 17);
+    // reaction at the start: steadier drivers get away more cleanly
+    this.react = 0.16 + (1 - this.con) * 0.12 + this.rand() * 0.04;
+    this.prof = this.brk = new Float32Array(0);
+    this.refit(0, 1, 1, 4);
   }
-  /** Tyre and weather grip for this race (1 = medium tyre, dry): the driver uses the same share of the grip there is. */
-  setGrip(g: number) {
-    if (g === 1) return;
-    this.mu *= g; this.brakeMu *= g;
-    this.prof = this.line.profile(this.mu, this.brakeMu);
-    this.brk = this.line.profile(this.mu, this.brakeMu, false);
+  /** Fit the car for this race (tyre and weather grip, upgrades). The same for every driver. */
+  setCar(spec: Partial<CarSpec>) {
+    Object.assign(this.base, spec); this.dmgKey = ''; this.refit(0, 1, 1, 4);
+  }
+  /** Old name kept for callers that only change the grip. */
+  setGrip(g: number) { this.setCar({ grip: g }); }
+  /** Recompute the speed plan for the car as it is now: damage costs power, downforce and grip. */
+  private refit(bd: number, aeroF: number, aeroR: number, wheels: number) {
+    const b = this.base;
+    const aeroBal = 1 - 0.15 * Math.abs(aeroF - aeroR);
+    this.mu = MU0 * b.grip * aeroBal * (wheels < 4 ? 0.6 : 1);
+    this.brakeMu = BMU0 * b.grip * (1 + 0.3 * (b.brake - 1)) * aeroBal * (wheels < 4 ? 0.6 : 1);
+    const car = { down: b.down * (1 - 0.3 * bd) * (aeroF + aeroR) / 2, power: b.power * (1 - 0.35 * bd) };
+    this.ka = KA0 * car.down;
+    this.prof = this.line.profile(this.mu, this.brakeMu, true, car);
+    this.brk = this.line.profile(this.mu, this.brakeMu, false, car);
+  }
+  private checkDamage(v: Vehicle) {
+    const bd = Math.round(v.bodyDamage * 10) / 10;
+    const wheels = 4 - (['wFR', 'wFL', 'wRR', 'wRL'] as const).filter(k => v.detached.has(k)).length;
+    const key = `${bd}|${v.aeroF.toFixed(2)}|${v.aeroR.toFixed(2)}|${wheels}`;
+    if (key === this.dmgKey) return;
+    if (this.dmgKey === '' && key === '0|1.00|1.00|4') { this.dmgKey = key; return; }   // plan already fits a clean car
+    this.dmgKey = key; this.refit(bd, v.aeroF, v.aeroR, wheels);
+  }
+  /** Clear the race state (new race). */
+  resetRace() {
+    this.off = 0; this.offTarget = 0; this.passing = null; this.moving = false; this.holdUntil = -1; this.lastDefend = -10;
+    this.rolledUntil = -1e9; this.mistake = ''; this.loseUntil = -1; this.slowT = 0; this.revUntil = -1;
+    this.mistakes = 0; this.mistakeLog = []; this.reversals = 0;
   }
 
   profAt(d: number, prof = this.prof): number {
@@ -186,7 +238,7 @@ export class AIDriver {
    *  racing line the bends are tighter, so the racing-line speeds would be too fast there). */
   private pathSpeed(me: RaceCar, spd: number): number {
     const T = this.line.T, n = T.n, lat = this.line.lat;
-    const mu = this.mu * this.vary, bmu = this.brakeMu;
+    const mu = this.mu, bmu = this.brakeMu, KA = this.ka;
     const horizon = 30 + spd * spd / (2 * bmu * G * 1.1);
     const step = 4; // track points are 2 m apart
     // from where the car is now, onto the planned line (pure pursuit closes the gap over about one look-ahead)
@@ -212,25 +264,63 @@ export class AIDriver {
     return vAllow;
   }
 
+  /** The next real corner ahead: how far (m), which way it turns (+ = left) and how long it is. */
+  private nextBend(d: number, from = 10, to = 250, kMin = 1 / 180): { at: number; side: number; len: number } {
+    const T = this.line.T;
+    for (let s = from; s <= to; s += 6) {
+      const k = this.line.k[T.sample(d + s).i];
+      if (Math.abs(k) > kMin) {
+        let len = 0;
+        while (len < 300 && Math.abs(this.line.k[T.sample(d + s + len).i]) > kMin * 0.6) len += 6;
+        return { at: s, side: Math.sign(k), len };
+      }
+    }
+    return { at: 999, side: 0, len: 0 };
+  }
+
+  /** Roll for a mistake at the next corner, once per corner: likelier for an inconsistent driver, under pressure, in
+   *  the wet and with a damaged car. Never random off the cuff: each one happens at a corner, for a reason. */
+  private rollMistake(me: RaceCar, pressure: boolean) {
+    const b = this.nextBend(me.d, 10, 140);
+    if (b.at > 140 || me.prog + b.at < this.rolledUntil) return;
+    this.bendStart = me.prog + b.at; this.bendEnd = this.bendStart + b.len; this.bendSide = b.side;
+    this.rolledUntil = this.bendEnd + 10;
+    const M = MISTAKES;
+    const base = M.floor + (1 - M.floor) * (1 - this.con);
+    const damaged = me.v.bodyDamage >= 0.3 || me.v.detached.size > 0;
+    const mult = (pressure ? M.pressure : 1) * (1 + (M.wet - 1) * this.wet) * (damaged ? M.damage : 1);
+    const r = this.rand();
+    const pL = M.lateBrake * base * mult * (1 + 0.5 * this.agg);   // a hard charger brakes too late more often
+    const pA = M.missApex * base * mult;
+    const pC = pressure || this.wet > 0.4 ? M.loseControl * base * mult : 0;
+    this.mistake = r < pL ? 'lateBrake' : r < pL + pA ? 'missApex' : r < pL + pA + pC ? 'loseControl' : '';
+    // a corner taken flat out has no braking point to miss: the late braker runs wide there instead
+    if (this.mistake === 'lateBrake' && this.profAt(me.d + b.at, this.brk) > this.profAt(me.d) - 3) this.mistake = 'missApex';
+    if (this.mistake) { this.mistakes++; this.mistakeLog.push(this.mistake); }
+  }
+
   drive(me: RaceCar, cars: RaceCar[], time: number, dt: number, out: Inputs) {
     const T = this.line.T, L = T.length;
     const spd = Math.max(0, me.v.fwdSpeed);
-    // small lap-to-lap variation so the same driver is not a metronome
-    this.varyT -= dt; if (this.varyT <= 0) { this.varyT = 4 + Math.random() * 4; this.vary = 1 - Math.random() * 0.012; }
+    this.checkDamage(me.v);
     const lineHere = this.line.latAt(me.d);
     const offRoad = Math.abs(me.lat) > ROAD_HALF + 0.4;
+    const agg = this.agg, def = this.def;
 
     // ---------------- traffic ----------------
     let vCap = 999;
     let block: RaceCar | null = null, blockGap = 1e9;
     let lo = -LANE_W, hi = LANE_W;       // where I may put the car (absolute lateral position) because of cars alongside
+    let pressure = false;
     for (const o of cars) {
       if (o === me || o.out || (o.finished && o.spd < 5)) continue;
       const gap = wrap(o.d - me.d, L);
+      if (gap < 0 && gap > -22 && o.spd > spd - 1) pressure = true;   // someone right behind me
       if (gap < -CAR_LEN * 1.6 || gap > 90) continue;
       if (Math.abs(o.lat) > ROAD_HALF + KERB_W + 2 && Math.abs(gap) > CAR_LEN) continue; // off in the run-off: ignore
       if (Math.abs(gap) < CAR_LEN * 1.3) {
         // alongside: leave a car's width of air between us; the car further back gives way if squeezed
+        pressure = true;
         const need = CAR_WID + 0.8, sep = o.lat - me.lat;
         if (Math.abs(sep) < need + 0.6) {
           if (sep >= 0) hi = Math.min(hi, o.lat - need); else lo = Math.max(lo, o.lat + need);
@@ -238,6 +328,7 @@ export class AIDriver {
         }
         continue;
       }
+      if (gap > 0 && gap < 25) pressure = true;
       // where I will be when I reach them (I close onto my planned line over about one look-ahead)
       const Ldn = 6 + spd * 0.3, offNow = me.lat - lineHere, f = Math.min(1, Math.max(0, gap) / Ldn);
       const myLatThere = clamp(this.line.latAt(o.d) + offNow + (this.offTarget - offNow) * f, -LANE_W - 0.6, LANE_W + 0.6);
@@ -253,44 +344,55 @@ export class AIDriver {
     }
     const squeezed = lo > hi;
     if (squeezed) { const m = (lo + hi) / 2; lo = hi = m; }
+    if (!offRoad && time > 2) this.rollMistake(me, pressure);
+    const bend = this.nextBend(me.d);
 
     // ---------------- attacking: close in, sit in the tow, then pull out for the next corner ----------------
     if (!this.passing && block && blockGap < 20 + spd * 1.3) {
-      const theirPace = block.ai ? block.ai.profAt(me.d + 40) * block.ai.pace : block.spd;
-      if (spd > block.spd + 1 || this.profAt(me.d + 40) * this.pace > theirPace + 0.4) {
+      // same base pace for all: a pass needs a real edge (a tow, a better car, their mistake). A hard charger goes for
+      // smaller edges than a patient driver
+      const theirs = block.ai ? block.ai.profAt(me.d + 40) : block.spd;
+      if (spd > block.spd + (1.6 - 1.2 * agg) || this.profAt(me.d + 40) > theirs + (0.6 - 0.4 * agg) || (me.v.tow < 0.85 && agg > 0.5)) {
         this.passing = block; this.moving = false; this.switched = false;
       }
     }
     if (this.passing) {
       const tgt = this.passing, g = wrap(tgt.d - me.d, L);
-      // the next real corner: its distance and which way it turns (the inside is the side to go for)
-      let bendAt = 999, bendSide = 0;
-      for (let s = 10; s <= 250; s += 10) { const k = this.line.k[T.sample(me.d + s).i]; if (Math.abs(k) > 1 / 180) { bendAt = s; bendSide = Math.sign(k); break; } }
+      const bendAt = bend.at, bendSide = bend.side;
+      const air = CAR_WID + 0.4 + 0.5 * (1 - agg);   // how much room I want beside the other cars
       const room = (sd: number) => {
         const goal = clamp(tgt.lat + sd * (CAR_WID + 1.0), -LANE_W, LANE_W);
         if (Math.abs(goal - tgt.lat) < CAR_WID + 0.6 || Math.abs(goal - this.line.latAt(tgt.d)) > PASS_MAX) return NaN;
         for (const o of cars) {
-          if (o === me || o === tgt) continue;
+          if (o === me || o === tgt || o.out) continue;
           const og = wrap(o.d - me.d, L);
-          if (og > -CAR_LEN * 1.5 && og < g + 30 && Math.abs(o.lat - goal) < CAR_WID + 0.6) return NaN;
+          if (og > -CAR_LEN * 1.5 && og < g + 30 && Math.abs(o.lat - goal) < air) return NaN;
         }
         return goal;
       };
-      if (g < -CAR_LEN * 1.5 || g > 120) this.passing = null;            // done, or they got away
+      if (g < -CAR_LEN * 1.5 || g > 120 || tgt.out) this.passing = null;            // done, or they got away
       else {
         // pick or change sides only on a straight, never while braking for a corner or turning in
-        const calm = Math.abs(this.line.k[me.hint]) < 1 / 300 && bendAt > 30;
-        if (!this.moving && calm && time > this.holdUntil && (g < 12 || (g < 30 && bendAt > 50))) {
+        const calm = Math.abs(this.line.k[me.hint]) < 1 / 300 && bendAt > 50 - 30 * agg;
+        if (!this.moving && calm && time > this.holdUntil && (g < 9 + 6 * agg || (g < 20 + 15 * agg && bendAt > 50 - 15 * agg))) {
           // close enough: go for the inside of the next corner, or the other side if the inside is shut
           const first = bendSide || (me.lat >= tgt.lat ? 1 : -1);
-          for (const sd of [first, -first]) if (!Number.isNaN(room(sd))) { this.passSide = sd; this.moving = true; this.shutT = 0; break; }
+          for (const sd of [first, -first]) {
+            // a cautious driver does not try round the outside of a corner it will not be alongside for
+            if (sd !== bendSide && bendSide !== 0 && bendAt < 60 && agg < 0.5) continue;
+            if (!Number.isNaN(room(sd))) { this.passSide = sd; this.moving = true; this.shutT = 0; break; }
+          }
         }
         let goal = this.moving ? room(this.passSide) : NaN;
         this.shutT = this.moving && Number.isNaN(goal) ? this.shutT + dt : 0;
+        // not alongside yet as the corner arrives, on the outside: back out and wait for the next chance
+        if (this.moving && bendAt < 25 && g > CAR_LEN * 0.5 && bendSide !== 0 && this.passSide !== bendSide && agg < 0.8) {
+          this.moving = false; this.holdUntil = time + 1.5;
+        }
         if (this.shutT > 0.6) {
           // they shut the door: cut back to the other side once, otherwise hold my lane for a moment and wait for the next go
           if (!this.switched && calm && bendAt > 60 && !Number.isNaN(room(-this.passSide))) { this.passSide = -this.passSide; this.switched = true; goal = room(this.passSide); }
-          else { this.moving = false; this.holdUntil = time + 1.0; }
+          else { this.moving = false; this.holdUntil = time + 1.0 + (1 - agg); }
           this.shutT = 0;
         }
         if (this.moving) { if (!Number.isNaN(goal)) this.offTarget = goal - this.line.latAt(tgt.d); }
@@ -301,17 +403,25 @@ export class AIDriver {
     }
     if (!this.passing) {
       this.offTarget = 0;
-      // defend once: move toward the side of a car closing in from behind (not when it is already alongside)
+      // defend: move once toward the side of a car closing in from behind (not when it is already alongside, never in
+      // a braking zone). A stubborn defender does it often and wide; an easy-going one lets a clearly faster car by
+      const calmHere = Math.abs(this.line.k[me.hint]) < 1 / 300 && bend.at > 25;
       for (const o of cars) {
-        if (o === me) continue;
+        if (o === me || o.out) continue;
         const g = wrap(o.d - me.d, L);
-        if (g < -CAR_LEN * 1.6 && g > -20 && o.spd > spd + 1.5 && time - this.lastDefend > 5) {
-          const side = Math.sign(o.lat - lineHere);
-          if (side !== 0) { this.defendOff = side * 1.4; this.lastDefend = time; }
+        if (g < -CAR_LEN * 1.6 && g > -20 && o.spd > spd + 1.5 && calmHere && time - this.lastDefend > 7 - 4 * def) {
+          if (def < 0.4 && o.spd > spd + 4) continue;
+          // cover the inside of the next corner if they are there, otherwise block their tow
+          const side = bend.at < 150 && Math.sign(o.lat - lineHere) === bend.side ? bend.side : Math.sign(o.lat - lineHere);
+          if (side !== 0) { this.defendOff = side * (0.8 + 1.0 * def); this.lastDefend = time; }
         }
       }
       if (time - this.lastDefend < 2.5) this.offTarget = this.defendOff;
     }
+    // a missed apex: the car runs wide through the corner
+    const inMistake = this.mistake && me.prog > this.bendStart - 40 && me.prog < this.bendEnd + 20;
+    if (this.mistake === 'missApex' && me.prog > this.bendStart - 10 && me.prog < this.bendStart + 60) this.offTarget += -this.bendSide * MISTAKES.missApexOff;
+    if (this.mistake && me.prog > this.bendEnd + 20) this.mistake = '';
     if (this.forceOff !== null) this.offTarget = this.forceOff;
     // stay on the road and clear of cars alongside
     this.offTarget = clamp(this.offTarget, -2 * LANE_W, 2 * LANE_W);
@@ -322,7 +432,7 @@ export class AIDriver {
       const edge = side * (ROAD_HALF - 1.3);
       let traffic = false;
       for (const o of cars) {
-        if (o === me) continue;
+        if (o === me || o.out) continue;
         const g = wrap(o.d - me.d, L);
         if (g > -90 && g < 8 && Math.abs(o.lat - edge) < 4 && o.spd > spd + 4) { traffic = true; break; }
       }
@@ -341,11 +451,15 @@ export class AIDriver {
     // in a tow go as fast as the next braking point allows; out of it, keep any speed the tow gave until then
     const pf = this.prof, bf = this.brk;
     const vBrk = this.profAt(me.d + look, bf);
-    let vT = (me.v.tow < 0.97 ? vBrk : Math.max(this.profAt(me.d + look, pf), Math.min(spd, vBrk))) * this.vary;
+    let vT = me.v.tow < 0.97 ? vBrk : Math.max(this.profAt(me.d + look, pf), Math.min(spd, vBrk));
     if (Math.abs(this.off) > 0.3 || Math.abs(this.offTarget) > 0.3) vT = Math.min(vT, this.pathSpeed(me, spd));
+    // braking too late for this corner: carries too much speed in
+    if (this.mistake === 'lateBrake' && inMistake && me.prog < this.bendStart + 20 && vT < spd) vT *= 1 + MISTAKES.lateBrakeSpeed;
+    // a brave dive up the inside: brake a touch later than usual when alongside into the corner
+    if (this.moving && this.passing && this.passSide === bend.side && bend.at < 60 && agg > 0.6 && vT < spd) vT *= 1 + 0.03 * agg;
     if (squeezed) vT = Math.min(vT, spd - 2);
-    // lap one: the pack is tight, so brake a little earlier with cars just ahead
-    if (time < 40 && block && blockGap < 35) vT *= 0.95;
+    // lap one: the pack is tight, so brake a little earlier with cars just ahead (more so for a careful driver)
+    if (time < 40 && block && blockGap < 35) vT *= 0.93 + 0.03 * agg;
     vT = Math.min(vT, vCap);
     if (offRoad) vT = Math.min(vT, this.waitRejoin ? 12 : 26);
     // pointing the wrong way: creep round
@@ -373,13 +487,19 @@ export class AIDriver {
     const stLow = Math.atan(kappa * Lw) / maxSteer;
     out.steer = clamp(stLow + (stHigh - stLow) * blend, -1, 1);
 
-    this.dbg = `off=${this.off.toFixed(1)} offT=${this.offTarget.toFixed(1)} line=${lineHere.toFixed(1)} vT=${(vT * 3.6).toFixed(0)} prof=${(this.profAt(me.d + look) * 3.6).toFixed(0)} cap=${(vCap * 3.6).toFixed(0)} lo=${lo.toFixed(1)} hi=${hi.toFixed(1)} pass=${this.passing?.driver.code ?? '-'}${this.moving ? (this.passSide > 0 ? 'L' : 'R') : ''} def=${(time - this.lastDefend).toFixed(1)}`;
+    this.dbg = `off=${this.off.toFixed(1)} offT=${this.offTarget.toFixed(1)} vT=${(vT * 3.6).toFixed(0)} cap=${(vCap * 3.6).toFixed(0)} pass=${this.passing?.driver.code ?? '-'}${this.moving ? (this.passSide > 0 ? 'L' : 'R') : ''} mis=${this.mistake || '-'}`;
     const e = vT - spd;
     if (e > 0) { out.throttle = clamp(0.35 + e * 0.5, 0, 1); out.brake = 0; }
     else { out.throttle = e > -1 ? clamp(0.3 + e * 0.3, 0, 1) : 0; out.brake = e < -0.6 ? clamp(-e * 0.22, 0, 1) : 0; }
+    // losing the rear under pressure: too much throttle out of the corner, and too slow to catch it
+    if (this.mistake === 'loseControl' && me.prog > this.bendStart + (this.bendEnd - this.bendStart) * 0.6 && this.loseUntil < 0) this.loseUntil = time + 0.35;
+    const losing = this.loseUntil > 0 && time < this.loseUntil;
+    if (losing) { out.throttle = 1; out.brake = 0; }
+    if (this.loseUntil > 0 && time >= this.loseUntil && this.mistake !== 'loseControl') this.loseUntil = -1;
+    if (this.mistake === '' && this.loseUntil > 0 && time > this.loseUntil + 1) this.loseUntil = -1;
     // catching a slide: the car is moving in a different direction from where it points. Ease off the throttle and the
     // brakes so the tyres can grip again, and steer along the direction of travel
-    if (spd > 10) {
+    if (spd > 10 && !losing) {
       const slip = wrap(Math.atan2(vel.x, vel.z) - me.heading, Math.PI * 2);
       if (Math.abs(slip) > 0.14) {
         out.throttle = Math.min(out.throttle, Math.abs(slip) > 0.25 ? 0 : 0.2);
@@ -387,13 +507,29 @@ export class AIDriver {
         if (Math.abs(slip) > 0.25) out.steer = clamp(slip * 2.5, -1, 1);
       }
     }
+    // ---------------- getting unstuck: nose in a wall or beached, back out and try again ----------------
     out.noReverse = true;
+    const trying = out.throttle > 0.3 || out.brake > 0.3;
+    // the timer only runs while driving forward; after backing out the car gets a moment to pull away
+    if (time < this.revUntil) this.slowT = -1;
+    else this.slowT = me.v.speed < 1.5 && trying && !me.finished ? this.slowT + dt : Math.min(0, this.slowT);
+    if (this.slowT > 1.5) { this.revUntil = time + 3.2; this.slowT = -1; this.reversals++; }
+    if (time < this.revUntil) {
+      // the car selects reverse after holding the brake at a stop; in reverse the brake pedal drives it backwards.
+      // Steer the opposite way, so the nose swings toward the road
+      out.noReverse = false; out.throttle = 0; out.brake = 1;
+      out.steer = clamp(-Math.sign(alpha) * 1, -1, 1);
+      if (time > this.revUntil - 0.25) { out.brake = 0; out.throttle = 0.4; }   // back into a forward gear
+    }
   }
 }
 
 export type RacePhase = 'grid' | 'lights' | 'go' | 'done';
+/** parts break off less easily when racing than in the bare physics tests (the player's car uses the same) */
+export const RACE_TOUGHNESS = 1.8;
 
-/** Runs a race: grid, start lights, progress, positions, finish order. */
+/** Runs a race: grid, start lights, progress, positions, finish order. Every car can be damaged and retire; there is
+ *  no respawning. */
 export class Race {
   cars: RaceCar[] = [];
   line: RacingLine;
@@ -406,8 +542,17 @@ export class Race {
   leaderDone = false;
   inputs: Inputs[] = [];
   onContact: ((a: RaceCar, b: RaceCar | null) => void) | null = null;
+  /** an AI car retired (for a message) */
+  onRetire: ((c: RaceCar) => void) | null = null;
+  /** an AI car used its repair (for a message) */
+  onRepair: ((c: RaceCar) => void) | null = null;
   /** Putting a car back on the track keeps its damage (Grand Prix: only a repair fixes the car). */
   keepDamage = false;
+  /** wetness of the track, 0 (dry) to 1 (very wet): the drivers make more mistakes */
+  wet = 0;
+  /** AI cars take damage and retire like the player's (tests can turn it off) */
+  aiDamage = true;
+  private tidyT = 0;
 
   constructor(public T: Track, public laps: number, line?: RacingLine) {
     this.line = line ?? new RacingLine(T);
@@ -415,13 +560,28 @@ export class Race {
 
   add(driver: Driver, v: Vehicle, isAI: boolean, seed: number): RaceCar {
     const c: RaceCar = {
-      idx: this.cars.length, driver, v, ai: isAI ? new AIDriver(this.line.style(seed), driver.pace, seed) : null,
+      idx: this.cars.length, driver, v, ai: isAI ? new AIDriver(this.line, seed, traits(driver.code)) : null,
       hint: 0, d: 0, lat: 0, spd: 0, heading: 0, trackHeading: 0, prog: 0, lastD: 0,
-      finished: false, finishT: 0, out: false, outT: 0, pos: this.cars.length + 1, bestLap: Infinity, lastLap: Infinity, lapStart: 0, lapsDone: 0,
-      stuckT: 0, respawns: 0, contacts: 0,
+      finished: false, finishT: 0, out: false, outT: 0, why: '', hidden: false, pos: this.cars.length + 1, bestLap: Infinity, lastLap: Infinity, lapStart: 0, lapsDone: 0,
+      stuckT: 0, respawns: 0, contacts: 0, dnf: new DnfWatch(), repairArmed: false, repairUsed: false, pendingRepair: false,
     };
+    if (isAI) {
+      v.damage = this.aiDamage; v.toughness = RACE_TOUGHNESS;
+      // a repair, if the driver brought one, fixes the car the first time it is badly hurt or loses a part
+      const hurt = () => { if (c.repairArmed && !c.repairUsed && !c.out && !c.pendingRepair) c.pendingRepair = true; };
+      v.onBodyDamage = level => { if (level >= 0.6) hurt(); };
+      v.onDetach = () => hurt();
+    }
     this.cars.push(c); this.inputs.push({ throttle: 0, brake: 1, steer: 0 });
     return c;
+  }
+
+  /** Fit a car for this race: tyre and weather grip, and its upgrades. The AI driver plans with the same numbers. */
+  fit(c: RaceCar, f: CarFit) {
+    const v = c.v;
+    v.gripMul = f.gripMul;
+    v.powerMul = f.powerMul ?? 1; v.downMul = f.downMul ?? 1; v.dragUp = f.dragUp ?? 1; v.brakeMul = f.brakeMul ?? 1; v.shiftDip = f.shiftDip ?? 0.7;
+    c.ai?.setCar({ grip: f.gripMul, power: v.powerMul, down: v.downMul, brake: v.brakeMul });
   }
 
   /** Grid slot k (0 = pole): two staggered columns, 8 m apart, behind the start line. */
@@ -440,12 +600,24 @@ export class Race {
       c.v.reset(g.pos, g.heading, 0);
       const q = this.T.query(g.pos.x, g.pos.z, 0);
       c.hint = q.i; c.d = g.d; c.lastD = g.d; c.lat = g.lat; c.prog = -g.back; c.spd = 0;
-      c.finished = false; c.finishT = 0; c.out = false; c.outT = 0; c.pos = k + 1; c.bestLap = Infinity; c.lastLap = Infinity; c.lapStart = 0; c.lapsDone = 0;
-      c.stuckT = 0; c.respawns = 0; c.contacts = 0;
-      if (c.ai) { c.ai.off = 0; c.ai.offTarget = 0; c.ai.passing = null; }
+      c.finished = false; c.finishT = 0; c.out = false; c.outT = 0; c.why = ''; c.hidden = false; c.pos = k + 1; c.bestLap = Infinity; c.lastLap = Infinity; c.lapStart = 0; c.lapsDone = 0;
+      c.stuckT = 0; c.respawns = 0; c.contacts = 0; c.dnf.reset(); c.repairUsed = false; c.pendingRepair = false;
+      if (c.ai) { c.ai.resetRace(); c.ai.wet = this.wet; }
     });
     this.phase = 'grid'; this.phaseT = 0; this.time = 0; this.lightsOn = 0; this.finishOrder = []; this.leaderDone = false;
     this.outDelay = 0.6 + Math.random() * 1.8;
+  }
+
+  /** Grid order from car performance: on the same pace, the better fitted car (tyres, upgrades) qualifies higher,
+   *  with a little spread from each driver's lap. Returns car indexes, fastest first. */
+  qualifying(rnd: () => number = Math.random): number[] {
+    const score = (c: RaceCar) => {
+      const v = c.v;
+      const car = c.v.gripMul * (1 + 0.25 * (v.powerMul - 1) + 0.35 * (v.downMul - 1) + 0.15 * (v.brakeMul - 1));
+      const lap = c.ai ? (rnd() - 0.5) * 0.012 * (1.4 - c.ai.con) : 0;
+      return car + lap;
+    };
+    return this.cars.map(c => ({ i: c.idx, s: score(c) })).sort((a, b) => b.s - a.s).map(x => x.i);
   }
 
   get player(): RaceCar | undefined { return this.cars.find(c => !c.ai); }
@@ -463,7 +635,7 @@ export class Race {
     // slipstream: right behind another car at speed there is less air to push, up to a third less drag
     for (const c of this.cars) {
       c.v.tow = 1;
-      if (c.spd < 25) continue;
+      if (c.spd < 25 || c.out) continue;
       for (const o of this.cars) {
         if (o === c || o.out) continue;
         const g = wrap(o.d - c.d, this.T.length);
@@ -471,7 +643,9 @@ export class Race {
       }
     }
     for (const c of this.cars) {
+      if (c.hidden) continue;
       const inp = this.inputs[c.idx];
+      if (c.pendingRepair && c.ai) { c.pendingRepair = false; c.repairUsed = true; c.v.repairInPlace(); c.ai.setCar({}); this.onRepair?.(c); }
       if (c.out) c.v.setGhost(true);
       if (!racing || c.out) { inp.throttle = 0; inp.brake = 1; inp.steer = 0; inp.noReverse = true; }
       else if (!c.ai) { inp.throttle = playerInput.throttle; inp.brake = playerInput.brake; inp.steer = playerInput.steer; inp.noReverse = playerInput.noReverse; }
@@ -482,11 +656,12 @@ export class Race {
     }
   }
 
-  /** After each physics step: progress, laps, positions, finish, recovery. */
+  /** After each physics step: progress, laps, positions, finish, retirements. */
   postStep(dt: number) {
     const T = this.T, L = T.length;
     const racing = this.phase === 'go' || this.phase === 'done';
     for (const c of this.cars) {
+      if (c.hidden) continue;
       c.v.postStep(dt);
       const root = c.v.vis.root; const p = root.position;
       const q = T.query(p.x, p.z, c.hint); c.hint = q.i;
@@ -507,8 +682,11 @@ export class Race {
         c.lapsDone++; c.lapStart = this.time;
         if (c.lapsDone >= this.laps) { c.finished = true; c.finishT = this.time; this.finishOrder.push(c); this.phase = 'done'; }
       }
-      this.recover(c, dt);
+      this.watchAi(c, dt);
     }
+    // broken-off parts lie on the track for a few seconds, then are cleared away
+    this.tidyT += dt;
+    if (this.tidyT > 0.5) { this.tidyT = 0; for (const c of this.cars) if (c.ai && !c.hidden) c.v.tidyLooseParts(6); }
     // positions: finished cars in finishing order, then by distance covered
     const sorted = this.cars.slice().sort((a, b) => {
       if (a.finished && b.finished) return a.finishT - b.finishT;
@@ -519,41 +697,30 @@ export class Race {
     sorted.forEach((c, i) => { c.pos = i + 1; });
   }
 
-  /** AI cars that are stuck, beached or facing the wrong way for too long get put back on the track. */
-  private recover(c: RaceCar, dt: number) {
-    if (!c.ai || c.finished || c.out) return;
-    const wrongWay = Math.abs(wrap(c.heading - c.trackHeading, Math.PI * 2)) > 1.6;
-    const up = c.v.vis.root.rotationQuaternion ? 1 - 2 * (c.v.vis.root.rotationQuaternion.x ** 2 + c.v.vis.root.rotationQuaternion.z ** 2) : 1;
-    const offTrack = Math.abs(c.lat) > ROAD_HALF + KERB_W + 0.6;
-    if ((c.spd < 3 || wrongWay || up < 0.3) && this.time > 3) c.stuckT += dt;
-    else if (offTrack && this.time > 3) c.stuckT += dt * 0.5;   // beached in the run-off for ~7 s
-    else c.stuckT = Math.max(0, c.stuckT - dt * 2);
-    if (c.stuckT < 3.5) return;
-    if (this.respawn(c, c.stuckT >= 10)) c.respawns++;
-  }
-
-  /** Put a car back on the racing line a little behind where it is: never on top of another car, and (unless forced)
-   *  only when no moving car is coming up behind. Returns false if there is no safe spot yet. */
-  respawn(c: RaceCar, force = false): boolean {
-    const L = this.T.length;
-    let dR = NaN;
-    for (const back of [5, 20, 35, -15, 50]) {
-      const dd = c.d - back, lt = this.line.latAt(dd);
-      let ok = true;
-      for (const o of this.cars) {
-        if (o === c || o.out) continue;
-        const g = wrap(o.d - dd, L);
-        if (Math.abs(g) < 12 && Math.abs(o.lat - lt) < 4) { ok = false; break; }       // a car sits there
-        if (!force && o.spd >= 8 && g > -45 && g < 12 && Math.abs(o.lat) < ROAD_HALF + 2) { ok = false; break; } // one is coming
-      }
-      if (ok) { dR = dd; break; }
+  /** AI cars retire under the same rules as the player; a retired car is taken off the track a few seconds later. */
+  private watchAi(c: RaceCar, dt: number) {
+    if (!c.ai) return;
+    if (c.out) {
+      if (this.time - c.outT > 4 && !c.hidden) this.hide(c);
+      return;
     }
-    if (Number.isNaN(dR)) return false;
-    const s = this.T.sample(dR); const lat = this.line.latAt(dR);
-    c.v.reset(new Vector3(s.x - s.tz * lat, 0.03, s.z + s.tx * lat), Math.atan2(s.tx, s.tz), 12, this.keepDamage && !c.ai);
-    c.stuckT = 0; c.lastD = ((dR % L) + L) % L; c.prog -= wrap(c.d - c.lastD, L); c.d = c.lastD; c.hint = s.i;
-    if (c.ai) { c.ai.off = 0; c.ai.offTarget = 0; c.ai.passing = null; }
-    return true;
+    if (c.finished || this.time < 2 || c.pendingRepair) return;   // a repair on its way: the car is not out
+    const inp = this.inputs[c.idx];
+    const why = c.dnf.check(c.v, dt, inp.throttle > 0.3 || inp.brake > 0.3);
+    if (why) this.retire(c, why);
+  }
+  /** Take a car out of the race. */
+  retire(c: RaceCar, why: string) {
+    if (c.out || c.finished) return;
+    c.out = true; c.outT = this.time; c.why = why;
+    if (c.ai) this.onRetire?.(c);
+  }
+  private hide(c: RaceCar) {
+    c.hidden = true;
+    c.v.tidyLooseParts(0);
+    c.v.reset(new Vector3(6000 + c.idx * 40, 2, 6000), 0, 0, true);
+    c.v.body.setMotionType(PhysicsMotionType.STATIC);
+    c.v.vis.root.setEnabled(false);
   }
 
   /** Gap in seconds from car a back to car b (b behind), from distance and b's average speed. */
