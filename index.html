@@ -56,8 +56,10 @@
     o = o || {};
     var s = o.d ? o : LOOP;
     map.innerHTML = '<path id="ldPath" class="ldTrk" d="' + s.d + '"/><path class="ldRun" pathLength="100" d="' + s.d + '"/>' +
-      '<circle class="ldStart" cx="' + s.sx + '" cy="' + s.sy + '" r="3"/>' +
+      '<circle class="ldStart" r="3"/>' +
       '<circle class="ldCar" r="2.6"><animateMotion dur="4s" repeatCount="indefinite"><mpath href="#ldPath" xlink:href="#ldPath"/></animateMotion></circle>';
+    // the start line sits where the red progress line begins
+    try { var p0 = map.querySelector('#ldPath').getPointAtLength(0), st = map.querySelector('.ldStart'); st.setAttribute('cx', p0.x); st.setAttribute('cy', p0.y); } catch (e) { /* old browser */ }
     q('.ldKick').textContent = o.kick || (o.name ? 'Loading circuit' : 'Loading the game');
     q('.ldName').textContent = o.name || '';
     q('.ldSub').textContent = o.sub || '';
@@ -127,14 +129,17 @@
     },
     fail: function (msg) { el.classList.add('fail'); step.textContent = msg; },
   };
-  // ?ldtest=0.5 holds the screen at that point, for screenshots and design checks; the game does not take over
-  var demo = parseFloat(new URLSearchParams(location.search).get('ldtest'));
+  // for screenshots and design checks; the game does not take over the screen
+  var ldq = new URLSearchParams(location.search).get('ldtest');
+  // ?ldtest=off hides the screen at once (to look at the menu); ?ldtest=0.5 holds it at that point
+  if (ldq === 'off') el.style.display = 'none';
+  var demo = ldq === 'off' ? 1 : parseFloat(ldq);
   if (demo >= 0) {
     target = disp = Math.min(1, demo); fromGame = true;
     step.textContent = demo < 0.2 ? 'Loading textures and physics' : demo < 0.5 ? 'Building the circuit' : demo < 0.7 ? 'Preparing your car' : 'Getting the graphics ready';
     var noop = function () {}; window.__ld.set = noop; window.__ld.fail = noop; window.__ld.done = noop; window.__ld.show = noop;
   }
-  start();
+  if (ldq !== 'off') start();
 })();
 </script>
 <canvas id="c" tabindex="0"></canvas>
