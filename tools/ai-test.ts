@@ -5,7 +5,7 @@ import { NullEngine, Scene, Vector3, Mesh, TransformNode, HavokPlugin, PhysicsBo
 import HavokPhysics from '@babylonjs/havok';
 import fs from 'node:fs';
 import { Vehicle, MASK, Inputs } from '../src/vehicle';
-import { buildTrackData, addWallColliders } from '../src/track';
+import { buildTrackData, addWallColliders, ROAD_HALF, KERB_W } from '../src/track';
 import { Race, RacingLine, AIDriver, RaceCar, DnfWatch, RACE_TOUGHNESS } from '../src/race';
 import { traits } from '../src/personality';
 import { DRIVERS } from '../src/teams';
@@ -183,6 +183,27 @@ section('a stuck AI car backs out');
   for (let k = 0; k < 120 * 12; k++) { step(r); minFwd = Math.min(minFwd, v.fwdSpeed); if (process.env.DBG && k % 30 === 0) console.log(`  t=${r.time.toFixed(1)} v=${v.fwdSpeed.toFixed(1)} lat=${c.lat.toFixed(1)} prog=${c.prog.toFixed(0)} in=${r.inputs[0].throttle.toFixed(1)}/${r.inputs[0].brake.toFixed(1)}/${r.inputs[0].steer.toFixed(1)} rev=${v.reverse} out=${c.out} ${c.why}`); }
   ok(c.ai!.reversals > 0 && minFwd < -0.5, `the car reversed away from the wall (${c.ai!.reversals} times)`);
   ok(!c.out && c.prog - prog0 > 50, `and drove on (${(c.prog - prog0).toFixed(0)} m further round, ${Vector3.Distance(p0, v.vis.root.position).toFixed(0)} m away)`);
+  clear(r);
+}
+
+section('AI cars drive round a player who stays on the grid');
+{
+  // the player's car sits on pole and never moves: the AI cars behind it must go round, not queue or give up
+  const r = new Race(T, 3, line);
+  const n = 8;
+  const cs = DRIVERS.slice(0, n).map((d, i) => r.add(d, makeCar(), i > 0, i + 1));
+  r.start(cs.map((_, i) => i));
+  for (let k = 0; k < 120 * 12 && r.phase !== 'go'; k++) step(r);
+  for (let k = 0; k < 120 * 45; k++) { step(r); if (process.env.DBG && k % 120 === 0) console.log(`  t=${r.time.toFixed(0)} parked lat=${cs[0].lat.toFixed(1)} d=${cs[0].d.toFixed(0)} v=${cs[0].spd.toFixed(1)}`); if (process.env.DBGCAR && k % 60 === 0) { const c = cs.find(x => x.driver.code === process.env.DBGCAR)!; console.log(`  t=${r.time.toFixed(1)} ${c.driver.code} d=${c.d.toFixed(0)} lat=${c.lat.toFixed(1)} v=${(c.spd * 3.6).toFixed(0)} in=${r.inputs[c.idx].throttle.toFixed(2)}/${r.inputs[c.idx].brake.toFixed(2)}/${r.inputs[c.idx].steer.toFixed(2)} ${c.ai!.dbg}`); } }
+  const me = cs[0], ais = cs.slice(1);
+  if (process.env.DBG) console.log(`  parked car lat ${me.lat.toFixed(1)} d ${me.d.toFixed(0)} dmg ${me.v.bodyDamage.toFixed(2)}`);
+  const past = ais.filter(c => !c.out && c.prog > me.prog + 300);
+  if (process.env.DBG || past.length < ais.length) for (const c of ais) console.log(`  ${c.driver.code} prog=${c.prog.toFixed(0)} out=${c.out} ${c.why} reversals=${c.ai!.reversals} detours=${c.ai!.detours}`);
+  ok(past.length === ais.length, `every AI car got past the parked car and drove on (${past.length} of ${ais.length})`);
+  ok(ais.every(c => !c.out), 'no AI car retired as stuck behind it');
+  ok(ais.every(c => c.ai!.reversals === 0), 'no AI car had to back out');
+  ok(Math.abs(me.lat) < ROAD_HALF + KERB_W, 'the parked car was not pushed off the track');
+  clear(r);
 }
 
 console.log(`\n${passes} passed, ${fails} failed`);
