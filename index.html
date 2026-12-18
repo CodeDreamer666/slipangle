@@ -17,6 +17,119 @@
 <link rel="stylesheet" href="./src/style.css" />
 </head>
 <body>
+<!-- Loading screen. It is plain HTML, CSS and a small script so it shows at once, while the game itself is still
+     downloading. The game reports real progress to it through window.__ld (see src/loadscreen.ts). -->
+<div id="ld" role="progressbar" aria-label="Loading Slipangle" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+  <div class="ldStreaks" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <div class="ldBox">
+    <div class="ldHead"><img src="/icon.svg" alt="" width="48" height="48" /><div><div class="ldLogo">Slipangle</div><div class="ldTag"><i class="slash"></i>Open-wheel racing</div></div></div>
+    <div class="ldMain">
+      <svg class="ldMap" viewBox="-6 -6 112 112" aria-hidden="true"></svg>
+      <div class="ldSide">
+        <div class="ldKick">Loading the game</div>
+        <div class="ldName"></div>
+        <div class="ldSub"></div>
+        <div class="ldLights" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="ldBarRow"><div class="ldBar"><div class="ldFill"></div></div><span class="ldPct">0%</span></div>
+        <div class="ldStep">Downloading the game</div>
+        <button class="btn primary ldRetry" type="button">Try again</button>
+      </div>
+    </div>
+    <div class="ldTip"><b>Tip</b><span></span></div>
+  </div>
+</div>
+<script>
+(function () {
+  var el = document.getElementById('ld'); if (!el) return;
+  var q = function (s) { return el.querySelector(s); };
+  var map = q('.ldMap'), fill = q('.ldFill'), pct = q('.ldPct'), step = q('.ldStep'), tip = q('.ldTip span');
+  var lights = el.querySelectorAll('.ldLights i');
+  // a made-up loop, used only until the game knows which circuit it is loading
+  var LOOP = { d: 'M18 72L18 36C18 22 28 15 40 18L54 22C63 25 64 34 59 42L54 50C50 57 55 64 63 61L79 55C88 52 94 59 91 68L87 79C85 85 79 88 72 88L30 88C22 88 18 82 18 72Z', sx: 18, sy: 56 };
+  var target = 0, disp = 0, t0 = performance.now(), last = t0, fromGame = false, running = false, tipT = 0, tipI = 0;
+  var touch = matchMedia('(pointer: coarse)').matches;
+  var TIPS = touch
+    ? ['Tap the camera button to change the view.', 'Brake in a straight line, then turn in.', 'Win prize money in the Grand Prix and buy upgrades.', 'Set a lap in Time trial, then try to beat it.', 'Stay off the grass: it is slow and slippery.']
+    : ['Press C to change the camera.', 'Hold B to look back.', 'Brake in a straight line, then turn in.', 'Win prize money in the Grand Prix and buy upgrades.', 'Set a lap in Time trial, then try to beat it.', 'Press M to mute or unmute the sound.'];
+  tipI = Math.floor(Math.random() * TIPS.length);
+  function draw(o) {
+    o = o || {};
+    var s = o.d ? o : LOOP;
+    map.innerHTML = '<path id="ldPath" class="ldTrk" d="' + s.d + '"/><path class="ldRun" pathLength="100" d="' + s.d + '"/>' +
+      '<circle class="ldStart" cx="' + s.sx + '" cy="' + s.sy + '" r="3"/>' +
+      '<circle class="ldCar" r="2.6"><animateMotion dur="4s" repeatCount="indefinite"><mpath href="#ldPath" xlink:href="#ldPath"/></animateMotion></circle>';
+    q('.ldKick').textContent = o.kick || (o.name ? 'Loading circuit' : 'Loading the game');
+    q('.ldName').textContent = o.name || '';
+    q('.ldSub').textContent = o.sub || '';
+    render();
+  }
+  function render() {
+    var p = Math.max(0, Math.min(1, disp)), n = Math.floor(p * 5 + 1e-6);
+    fill.style.width = (p * 100).toFixed(1) + '%';
+    pct.textContent = Math.floor(p * 100) + '%';
+    var run = map.querySelector('.ldRun'); if (run) run.style.strokeDashoffset = String(100 - p * 100);
+    for (var i = 0; i < 5; i++) { lights[i].className = i < n ? 'on' : i === n ? 'warm' : ''; }
+    el.setAttribute('aria-valuenow', String(Math.floor(p * 100)));
+  }
+  function frame(now) {
+    if (!running) return;
+    var dt = Math.min(0.1, (now - last) / 1000); last = now;
+    // until the game's own script runs, all we know is that it is downloading: creep towards 12 %
+    if (!fromGame) target = Math.max(target, 0.12 * (1 - Math.exp(-(now - t0) / 5000)));
+    disp += (target - disp) * Math.min(1, dt * 5);
+    tipT += dt; if (tipT > 5) { tipT = 0; nextTip(); }
+    render();
+    requestAnimationFrame(frame);
+  }
+  function nextTip() {
+    tipI = (tipI + 1) % TIPS.length;
+    tip.style.opacity = '0';
+    setTimeout(function () { tip.textContent = TIPS[tipI]; tip.style.opacity = ''; }, 250);
+  }
+  function start() { if (!running) { running = true; last = performance.now(); requestAnimationFrame(frame); } }
+  // what the last visit saved about the circuit that is loading now (it is saved again before a circuit change)
+  var info = null;
+  try {
+    var st = JSON.parse(localStorage.getItem('slipangle.settings.v1') || '{}');
+    var id = new URLSearchParams(location.search).get('circuit') || st.circuit || 'marrowdale';
+    var c = JSON.parse(localStorage.getItem('slipangle.outlines') || '{}')[id];
+    var nx = JSON.parse(sessionStorage.getItem('slipangle.ldnext') || 'null');
+    if (c) { info = c; if (nx && nx.id === id) info.kick = nx.kick; }
+  } catch (e) { /* storage blocked */ }
+  tip.textContent = TIPS[tipI];
+  draw(info);
+  q('.ldRetry').onclick = function () { location.reload(); };
+  window.__ld = {
+    /** Real progress from the game, 0 to 1. It never goes back. snap: show it now, before a long step blocks the page. */
+    set: function (p, txt, snap) { fromGame = true; if (p > target) target = p; if (snap) { disp = target; render(); } if (txt) step.textContent = txt; },
+    /** Change which circuit the screen shows, without touching the progress. */
+    draw: draw,
+    /** Show the screen again from 0 %, just before the page reloads for another circuit or new graphics. */
+    show: function (o, txt) {
+      el.style.display = ''; el.classList.remove('out', 'full', 'go', 'fail');
+      target = 0; disp = 0; fromGame = true; draw(o); step.textContent = txt || 'Loading';
+      el.offsetWidth; start();
+    },
+    /** All loaded: fill up, light all five lights, then lights out and fade away. cb runs as it fades. */
+    done: function (cb) {
+      fromGame = true; target = 1; var t = performance.now();
+      (function wait() {
+        if (disp < 0.995 && performance.now() - t < 700) { setTimeout(wait, 40); return; }
+        disp = 1; render(); step.textContent = 'Ready'; el.classList.add('full');
+        setTimeout(function () {
+          el.classList.add('go'); step.textContent = 'Lights out';
+          setTimeout(function () {
+            el.classList.add('out'); if (cb) cb();
+            setTimeout(function () { if (el.classList.contains('out')) { el.style.display = 'none'; running = false; } }, 500);
+          }, 280);
+        }, 380);
+      })();
+    },
+    fail: function (msg) { el.classList.add('fail'); step.textContent = msg; },
+  };
+  start();
+})();
+</script>
 <canvas id="c" tabindex="0"></canvas>
 
 <!-- HUD: small see-through panels in the four corners, red for what is yours -->
@@ -122,7 +235,6 @@
     </div>
     <p id="iosTip" class="hidden">For full screen on iPhone: tap Share, then Add to Home Screen, and open Slipangle from there.</p>
   </div>
-  <div id="loading" class="glass"><div id="loadBar"><div id="loadFill"></div></div><div id="loadTxt">Loading…</div></div>
 </div>
 
 <div id="settings" class="panel hidden">

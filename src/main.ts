@@ -25,6 +25,7 @@ import { Sound } from './audio';
 import { AutoDriver } from './driver';
 import { buildProps, Obstacle, Props } from './crash';
 import { CREDITS_HTML } from './credits';
+import { LD, loadInfo, saveLoadInfo, takeNextKick, showForReload, paint } from './loadscreen';
 import {
   GPState, loadGP, saveGP, newGP, TYRES, tyre, WEATHER_NAME, POINTS, RACE_MONEY, FINAL_PRIZE, UPGRADES, upgradeEffect,
   standings, aiTyre, money, GP_LAPS, Weather, TyreId,
@@ -56,15 +57,17 @@ let paused = false;
 let timeScale = 1;
 let physAcc = 0;
 
-const setProgress = (p: number, txt?: string) => { $('loadFill').style.width = `${Math.round(p * 100)}%`; if (txt) $('loadTxt').textContent = txt; };
 let ready = false;
 let pendingStart: (() => void) | null = null;
 
 // ------------------------------------------------------------------ boot
 async function boot() {
-  setProgress(0.05, 'Starting physics…');
   const hkP = HavokPhysics({ locateFile: () => havokWasmUrl });
   const T = buildTrackData(params.get('circuit') || settings.circuit);
+  // the loading screen: this circuit's outline and name, kept for next time too
+  const ldInfo = loadInfo(T.id, T);
+  saveLoadInfo(T.id, ldInfo);
+  LD.draw({ ...ldInfo, kick: takeNextKick(T.id) });
   $('tag').textContent = `Open-wheel racing at ${T.name}`;
   $('circBtn').querySelector('.sub')!.textContent = T.name;
   const tl = (u: string, noMip = false) => new Texture(u, scene, noMip, true, Texture.TRILINEAR_SAMPLINGMODE);
@@ -79,22 +82,44 @@ async function boot() {
   const carbonAlb = tl('./tex/carbon_albedo.jpg'), carbonNrm = tl('./tex/carbon_normal.jpg');
   const smokeTex = tl('./tex/smoke.png'), sparkTex = tl('./tex/spark.png');
   smokeTex.hasAlpha = true; sparkTex.hasAlpha = true;
-  const envP = skyHdrUrl().then(u => createEnv(scene, quality, u));
-  const hk = await hkP;
-  setProgress(0.35, 'Building circuit…');
+  // Real progress. The first 12 % is the game's own download (index.html counts that). Then every file that has to
+  // arrive (textures, physics, sky), building the circuit and the car, and last the graphics programs for each part.
+  const files = [...Object.values(tex).flat() as Texture[], carbonAlb, carbonNrm, smokeTex, sparkTex];
+  let hkDone = false, envDone = false, built = 0, shaders = 0, shaderPoll = 0;
+  const progress = (txt?: string, snap = false) => {
+    const got = files.filter(t => t.isReady()).length + (hkDone ? 4 : 0) + (envDone ? 4 : 0);
+    LD.set(Math.min(0.98, 0.12 + 0.45 * got / (files.length + 8) + 0.18 * built + 0.23 * shaders), txt, snap);
+  };
+  const progTimer = setInterval(() => {
+    if (shaderPoll && ++shaderPoll % 3 === 0) {
+      const parts = scene.meshes.filter(m => m.isEnabled() && m.subMeshes?.length);
+      if (parts.length) shaders = Math.max(shaders, parts.filter(m => m.isReady(true)).length / parts.length);
+    }
+    progress();
+  }, 150);
+  progress('Loading textures and physics');
+  const envP = skyHdrUrl().then(u => createEnv(scene, quality, u)).then(e => { envDone = true; return e; });
+  const hk = await hkP; hkDone = true;
+  progress('Building the circuit', true);
+  await paint();
   scene.enablePhysics(new Vector3(0, -9.81, 0), new HavokPlugin(true, hk));
   const pe = scene.getPhysicsEngine() as PhysicsEngine;
   pe.setTimeStep(FIXED);
   buildTrackVisuals(scene, T, tex, quality);
+  built = 0.6;
+  progress('Loading the sky');
   const env = await envP;
-  setProgress(0.6, 'Preparing car…');
+  progress('Preparing your car', true);
+  await paint();
   const car = buildCar(scene, { carbonAlb, carbonNrm });
   for (const m of car.allMeshes) { env.addCaster(m); m.receiveShadows = true; }
   car.root.metadata = { carIdx: 0 };
   for (const m of T.shadowCasters) env.addCaster(m);
   const game = new Game(scene, env, T, car, { smokeTex, sparkTex, concreteN: tex.concreteN });
   (window as any).__tris = triangleCount(car.allMeshes);
-  setProgress(0.85, 'Compiling shaders…');
+  built = 1;
+  progress('Getting the graphics ready', true);
+  shaderPoll = 1;
   // wait for the shaders, but never longer than 12 s: a part that is not ready by then still draws once it is, and
   // the menu must not stay locked behind the loading bar
   await Promise.race([scene.whenReadyAsync(), new Promise<void>(res => setTimeout(() => {
@@ -102,14 +127,15 @@ async function boot() {
     console.warn('Opening before everything was ready. Not ready yet:', late.join(', ') || '(no meshes)');
     res();
   }, 12000))]);
-  setProgress(1, 'Ready');
+  clearInterval(progTimer);
   ready = true;
-  $('loading').style.opacity = '0';
   game.enterMenu();
   let gpGo = false; try { gpGo = sessionStorage.getItem('slipangle.gpgo') === '1'; sessionStorage.setItem('slipangle.gpgo', '0'); } catch { /* storage blocked */ }
   if (gpGo && game.gp?.pick && game.gp.calendar[game.gp.round]?.circuit === T.id) game.startRace(true);
   else if (gpGo) game.openGP();
   if (pendingStart) { const p = pendingStart; pendingStart = null; p(); }
+  // the screen fills up, the five lights come on and go out, and it fades to the menu (or the grid)
+  LD.done();
   (window as any).__ready = true;
   (window as any).__game = game;
 }
@@ -455,6 +481,7 @@ class Game {
         if (c.id === this.T.id) { show('circuits', false); return; }
         settings.circuit = c.id; saveSettings(settings);
         $('circNote').textContent = `Loading ${c.name}…`;
+        showForReload(c.id, 'Loading the circuit');
         const u = new URL(location.href); u.searchParams.delete('circuit');
         setTimeout(() => location.replace(u.toString()), 300);
       };
@@ -694,12 +721,13 @@ class Game {
 
   // ---------------- UI
   hookUI() {
-    const startTT = () => { if (!ready) { pendingStart = () => this.startTimeTrial(); setProgress(Math.max(0.1, 0), undefined); $('loadTxt').textContent = 'Starting as soon as it is loaded…'; return; } this.startTimeTrial(); };
-    const startRace = () => { if (!ready) { pendingStart = () => this.startRace(false); $('loadTxt').textContent = 'Starting as soon as it is loaded…'; return; } this.startRace(false); };
+    // before the game has loaded the loading screen covers the menu; a choice made anyway (a key) starts once it has
+    const startTT = () => { if (!ready) { pendingStart = () => this.startTimeTrial(); return; } this.startTimeTrial(); };
+    const startRace = () => { if (!ready) { pendingStart = () => this.startRace(false); return; } this.startRace(false); };
     $('raceBtn').onclick = startRace;
     $('raceAgain').onclick = () => this.startRace(false);
     $('raceMenu').onclick = () => { if (this.gpRace) this.openGP(); else this.enterMenu(); };
-    $('gpBtn').onclick = () => { if (!ready) { pendingStart = () => this.openGP(); $('loadTxt').textContent = 'Opening as soon as it is loaded…'; return; } this.openGP(); };
+    $('gpBtn').onclick = () => { if (!ready) { pendingStart = () => this.openGP(); return; } this.openGP(); };
     $('gpNext').onclick = () => this.gpFinish();
     $('gpGo').onclick = () => this.gpStart();
     $('gpShopBtn').onclick = () => this.openShop();
@@ -806,7 +834,7 @@ class Game {
         settings.quality = btn.dataset.q as Settings['quality']; saveSettings(settings);
         for (const c of Array.from(seg.children)) c.classList.toggle('on', c === btn);
         $('qNote').textContent = 'Graphics change applies after a reload. Reloading…';
-        setTimeout(() => location.reload(), 600);
+        setTimeout(() => { showForReload(this.T.id, 'Changing the graphics'); setTimeout(() => location.reload(), 300); }, 300);
       };
     }
     $('qNote').textContent = `Now on ${quality}. Graphics chip: ${det.gpu.slice(0, 60)}`;
@@ -1095,6 +1123,7 @@ class Game {
       settings.circuit = next.circuit; saveSettings(settings);
       try { sessionStorage.setItem('slipangle.gpgo', '1'); } catch { /* storage blocked */ }
       $('gpLoadNote').textContent = `Loading ${circuitName(next.circuit)}…`;
+      showForReload(next.circuit, 'Loading the circuit', `Grand Prix, round ${g.round + 1} of ${g.calendar.length}`);
       const u = new URL(location.href); u.searchParams.delete('circuit');
       setTimeout(() => location.replace(u.toString()), 200);
       return;
@@ -1179,5 +1208,5 @@ class Game {
 // keep the canvas focused for keyboard input
 canvas.addEventListener('pointerdown', () => canvas.focus());
 engine.runRenderLoop(() => { if (scene.activeCamera) scene.render(); });
-boot().catch(err => { console.error(err); $('loadTxt').textContent = 'Failed to load: ' + (err?.message ?? err); });
+boot().catch(err => { console.error(err); LD.fail('The game could not load: ' + (err?.message ?? err)); });
 export { InstancedMesh };

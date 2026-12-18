@@ -75,10 +75,6 @@ button { font: inherit; color: inherit; }
 .btnrow { display: flex; gap: 6px; }
 .btnrow .btn { flex: 1; text-align: center; }
 
-#loading { position: absolute; right: 4vw; bottom: 6vh; width: min(280px, 60vw); padding: 12px 14px; }
-#loadBar { height: 5px; background: rgba(255, 255, 255, 0.16); }
-#loadFill { height: 100%; width: 0%; background: var(--red); }
-#loadTxt { margin-top: 8px; font-size: 13px; color: var(--text-2); }
 #iosTip { margin: 12px 0 0; font-size: 13px; line-height: 1.4; color: var(--text-2); }
 
 /* ---------------- cards: one dark panel in the middle of the screen ---------------- */
@@ -387,4 +383,79 @@ body.touch #hud:not(.hidden) ~ #rotate { display: none; }
   #bestLine .lbl { font-size: 11px; }
   .panel { max-height: 96vh; padding: 14px 16px 12px; }
   .panel h2 { font-size: 28px; }
+}
+
+/* ---------------------------------------------------------------- loading screen
+   One full screen while the game or a circuit loads: the circuit drawn in red as it loads, a car going round it,
+   five start lights that come on with every 20 %, and a bar with the real progress. Every moving part only moves
+   (transform or opacity), so it keeps moving on weak devices even while the page is busy building the circuit. */
+#ld { position: fixed; inset: 0; z-index: 45; display: grid; place-items: center; overflow: hidden; background: #0a0b0e; transition: opacity 0.45s ease; }
+#ld.out { opacity: 0; pointer-events: none; }
+#ld::before { content: ""; position: absolute; top: -10vh; bottom: -10vh; right: -6vw; width: 30vw; background: rgba(229, 32, 43, 0.07); transform: skewX(-18deg); }
+.ldStreaks { position: absolute; inset: 0; pointer-events: none; }
+.ldStreaks i { position: absolute; left: 0; width: 36vw; height: 2px; background: linear-gradient(90deg, rgba(229, 32, 43, 0), rgba(229, 32, 43, 0.55), rgba(229, 32, 43, 0)); transform: translateX(-40vw); animation: ldStreak 1.9s linear infinite; will-change: transform; }
+.ldStreaks i:nth-child(1) { top: 14%; animation-delay: 0s; }
+.ldStreaks i:nth-child(2) { top: 37%; animation-delay: 0.7s; animation-duration: 1.5s; }
+.ldStreaks i:nth-child(3) { top: 63%; animation-delay: 1.2s; animation-duration: 2.3s; }
+.ldStreaks i:nth-child(4) { top: 86%; animation-delay: 0.35s; animation-duration: 1.7s; }
+@keyframes ldStreak { to { transform: translateX(110vw); } }
+.ldBox { position: relative; width: min(760px, 90vw); display: flex; flex-direction: column; gap: clamp(14px, 4.5vh, 40px); }
+.ldHead { display: flex; align-items: center; gap: 14px; }
+.ldHead img { display: block; width: 48px; height: 48px; }
+.ldLogo { font-family: var(--sign); font-stretch: condensed; font-style: italic; font-size: 34px; font-weight: 900; line-height: 0.95; color: #fff; }
+.ldTag { display: flex; align-items: center; gap: 10px; margin-top: 5px; font-size: 13px; color: var(--text-2); }
+.ldTag .slash { width: 30px; height: 4px; }
+.ldMain { display: flex; align-items: center; gap: clamp(20px, 5vw, 56px); }
+.ldMap { flex: none; width: clamp(140px, 38vh, 300px); height: clamp(140px, 38vh, 300px); overflow: visible; }
+.ldMap path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.ldTrk { stroke: rgba(255, 255, 255, 0.13); stroke-width: 6; }
+.ldRun { stroke: var(--red); stroke-width: 6; stroke-dasharray: 100 100; stroke-dashoffset: 100; }
+.ldStart { fill: #fff; }
+.ldCar { fill: #fff; stroke: #0a0b0e; stroke-width: 1.4; }
+.ldSide { flex: 1; min-width: 0; }
+.ldKick { font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--red-hi); }
+.ldName { min-height: 0.95em; margin-top: 6px; font-family: var(--sign); font-stretch: condensed; font-style: italic; font-size: clamp(30px, 4.6vw, 52px); font-weight: 800; line-height: 0.95; color: #fff; overflow-wrap: anywhere; }
+.ldSub { min-height: 1.2em; margin-top: 6px; font-size: 14px; color: var(--text-2); }
+/* the start gantry: each light is a dark lens with a red disc that fades in */
+.ldLights { display: inline-flex; gap: clamp(8px, 1.2vw, 12px); margin: clamp(12px, 3.5vh, 28px) 0 clamp(10px, 2.5vh, 18px); padding: 8px 12px; background: #15171c; border-radius: 6px; }
+.ldLights i { position: relative; width: clamp(20px, 3vw, 28px); height: clamp(20px, 3vw, 28px); border-radius: 50%; background: #24262d; }
+.ldLights i::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--red-hi); opacity: 0; transition: opacity 0.15s; }
+.ldLights i.on::after, #ld.full .ldLights i::after { opacity: 1; }
+.ldLights i.warm::after { animation: ldWarm 0.8s ease-in-out infinite alternate; }
+#ld.go .ldLights i::after { opacity: 0; animation: none; transition: none; }
+@keyframes ldWarm { from { opacity: 0.08; } to { opacity: 0.45; } }
+.ldBarRow { display: flex; align-items: center; gap: 16px; }
+.ldBar { position: relative; flex: 1; height: 10px; overflow: hidden; background: rgba(255, 255, 255, 0.1); transform: skewX(-20deg); }
+.ldFill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; overflow: hidden; background: var(--red); }
+.ldFill::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% + 24px); min-width: 760px; background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.2) 0 12px, rgba(255, 255, 255, 0) 12px 24px); animation: ldStripes 0.5s linear infinite; will-change: transform; }
+@keyframes ldStripes { from { transform: translateX(-24px); } to { transform: translateX(0); } }
+.ldPct { min-width: 2.6em; font-family: var(--sign); font-stretch: condensed; font-style: italic; font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; text-align: right; color: #fff; }
+.ldStep { margin-top: 10px; font-size: 14px; color: var(--text-2); }
+#ld.fail .ldStep { color: var(--slow); }
+.ldRetry { display: none; width: auto; margin-top: 14px; }
+#ld.fail .ldRetry { display: inline-block; }
+#ld.fail .ldFill::after, #ld.fail .ldStreaks { display: none; }
+.ldTip { display: flex; gap: 10px; padding-top: 14px; border-top: 1px solid var(--rule); font-size: 14px; line-height: 1.4; color: var(--text-2); }
+.ldTip b { flex: none; color: #fff; font-weight: 700; }
+.ldTip span { transition: opacity 0.25s; }
+/* phones on their side: everything smaller so it fits in a short screen */
+@media (max-height: 500px) {
+  .ldBox { gap: 12px; }
+  .ldHead img { width: 30px; height: 30px; }
+  .ldLogo { font-size: 22px; }
+  .ldTag { display: none; }
+  .ldMap { width: clamp(110px, 50vh, 220px); height: clamp(110px, 50vh, 220px); }
+  .ldName { font-size: clamp(24px, 4.2vw, 38px); }
+  .ldPct { font-size: 22px; }
+  .ldStep, .ldTip, .ldSub { font-size: 12px; }
+  .ldTip { padding-top: 8px; }
+}
+/* phones held upright: the circuit on top, the rest under it */
+@media (max-width: 600px) and (orientation: portrait) {
+  .ldMain { flex-direction: column; align-items: stretch; }
+  .ldMap { align-self: center; width: min(58vw, 240px); height: min(58vw, 240px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ldStreaks, .ldCar { display: none; }
+  .ldFill::after, .ldLights i.warm::after { animation: none; }
 }
