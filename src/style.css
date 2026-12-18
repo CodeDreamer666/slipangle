@@ -98,9 +98,6 @@ input[type=range] { width: 100%; accent-color: var(--red); }
 .toggle input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--red); }
 .note, .hint { font-size: 13px; color: var(--text-2); line-height: 1.45; }
 
-/* crash test sits on the right so the car stays in view */
-#crashPanel { left: auto; right: 3vw; transform: translateY(-50%); width: min(360px, 90vw); }
-#crashResult { top: auto; bottom: 4vh; transform: translateX(-50%); width: min(580px, 94vw); }
 .stats { display: flex; border-top: 2px solid var(--red); }
 .stats > div { flex: 1; padding: 10px 12px 8px 0; }
 .stats > div + div { padding-left: 12px; border-left: 1px solid var(--rule); }
@@ -192,7 +189,6 @@ svg.mini circle { display: none; }
 #gval { font-size: 20px; font-weight: 700; }
 
 #keysHint { position: absolute; left: 50%; bottom: var(--edge-b); transform: translateX(-50%); max-width: min(620px, 46vw); padding: 6px 14px; font-size: 12px; line-height: 1.4; text-align: center; color: rgba(255, 255, 255, 0.78); transition: opacity 1s; }
-#replayBadge { position: fixed; top: 22px; left: 50%; transform: translateX(-50%); padding: 6px 16px; font-family: var(--sign); font-stretch: condensed; font-size: 22px; font-style: italic; font-weight: 800; background: var(--red); color: #fff; clip-path: var(--cut); }
 #fps { position: fixed; left: 50%; bottom: 6px; transform: translateX(-50%); padding: 2px 6px; font: 500 12px/1.2 var(--body); background: var(--glass); color: var(--text-2); pointer-events: none; z-index: 50; }
 #fps:empty { display: none; }
 

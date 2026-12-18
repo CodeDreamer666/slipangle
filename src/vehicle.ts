@@ -115,7 +115,7 @@ export class Vehicle {
   odo = 0;
   /** parts can break off (off for AI cars in a race, so a nudge does not end their race) */
   damage = true;
-  /** How hard a hit must be to break a part off. 1 in the crash test; higher in time trial and races, where a kerb
+  /** How hard a hit must be to break a part off. 1 in the bare physics tests; higher in time trial and races, where a kerb
    *  or a small nudge should not rip a wing off. */
   toughness = 1;
   onCarHit: ((otherIdx: number, impulse: number) => void) | null = null;
@@ -568,7 +568,7 @@ export class Vehicle {
       return Math.hypot(dx, dy, dz);
     };
     const thr: Record<string, number> = { frontWing: 2.0, nose: 4.5, rearWing: 4.0, wFR: 4.0, wFL: 4.0, wRR: 4.8, wRL: 4.8, podL: 5.5, podR: 5.5, hoop: 6.0, floor: 7.0 };
-    // barriers and tyre walls are a real crash: the car breaks there as easily as in the crash test,
+    // barriers and tyre walls are a real crash: the car breaks there at full strength,
     // even in a race where knocks with other cars and kerbs are softened
     const otherName = other?.transformNode?.name ?? '';
     const tough = otherName === 'barrierCol' || otherName === 'tyreCol' ? Math.min(1, this.toughness) : this.toughness;

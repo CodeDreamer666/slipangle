@@ -22,7 +22,6 @@ All of these were generated in code for this project, so there is no outside lic
 |---|---|
 | Open-wheel car model (about 31,000 triangles), livery "Kestrel #27", tyres with sidewall lettering, rims, driver and helmet | `src/carModel.ts`, `src/driver.ts`, `src/geom.ts` |
 | Circuit, kerbs, white lines, run-off, tyre walls, metal barriers, grandstands, pit building, start/finish gantry, billboards, trees | `src/track.ts` |
-| Crash props: wall, ramp, concrete blocks, tyre stacks | `src/crash.ts` |
 | Textures: asphalt (albedo, normal, ORM), grass, gravel, concrete, carbon fibre, crowd, tree sprites, smoke and spark sprites | `tools/gentex.py` → `public/tex/` |
 | Sky dome shader, post-processing setup | `src/sky.ts`, `src/env.ts` |
 | Engine, tyre and impact sounds (synthesised with Web Audio) | `src/audio.ts` |

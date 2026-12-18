@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#0a0b0e" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-<meta name="claude:search" content="Slipangle is a light browser open-wheel racing game. Race a 20-round Grand Prix on real circuit layouts named by country, with tyre choices, weather, prize money and car upgrades, or drive timed laps, single races and a crash test." />
+<meta name="claude:search" content="Slipangle is a light browser open-wheel racing game. Race a 20-round Grand Prix on real circuit layouts named by country, with tyre choices, weather, prize money and car upgrades, or drive timed laps and single races." />
 <title>Slipangle — Open-Wheel Racing</title>
 <link rel="icon" href="/favicon.ico" sizes="any" />
 <link rel="icon" href="/icon.svg" type="image/svg+xml" />
@@ -177,33 +177,6 @@
 </div>
 <div id="rotate"><div><p>Turn your phone sideways to drive.</p><p class="sub">If the screen doesn't turn, switch off rotation lock first.</p></div></div>
 
-<!-- Crash test HUD -->
-<div id="crashPanel" class="panel hidden">
-  <h2>Crash test</h2>
-  <label class="field">Launch speed <span class="mono" id="spdLbl">220 km/h</span>
-    <input id="spd" type="range" min="60" max="340" step="10" value="220" /></label>
-  <div class="field">Target</div>
-  <div class="seg" id="obsSeg">
-    <button data-o="wall" class="on">Concrete wall</button>
-    <button data-o="tyres">Tyre barrier</button>
-    <button data-o="ramp">Ramp</button>
-  </div>
-  <button class="btn primary" id="launchBtn">Launch <span class="key">Enter</span></button>
-  <button class="btn ghost" id="crashBack">Back to menu</button>
-</div>
-<div id="crashResult" class="panel hidden">
-  <h2>Impact report</h2>
-  <div class="stats">
-    <div><div class="lbl">Impact speed</div><div class="big mono" id="resSpeed">0</div><div class="unit">km/h</div></div>
-    <div><div class="lbl">Peak G-force</div><div class="big mono" id="resG">0</div><div class="unit">g over 50 ms</div></div>
-    <div><div class="lbl">Parts lost</div><div class="big mono" id="resParts">0</div><div class="unit">of 11</div></div>
-  </div>
-  <div class="btnrow">
-    <button class="btn primary" id="replayBtn">Replay</button>
-    <button class="btn" id="againBtn">Again <span class="key">R</span></button>
-    <button class="btn ghost" id="setupBtn">Change setup</button>
-  </div>
-</div>
 <div id="lapResult" class="panel hidden small">
   <div class="lbl" id="lapResTitle">Lap complete</div>
   <div class="big mono" id="lapResTime">0:00.000</div>
@@ -231,7 +204,6 @@
       <div id="menuList">
         <button class="btn row" id="raceBtn"><span class="t">Race</span><span class="sub">Three laps against 19 cars</span></button>
         <button class="btn row" id="ttBtn"><span class="t">Time trial</span><span class="sub">Beat your best lap</span></button>
-        <button class="btn row" id="ctBtn"><span class="t">Crash test</span><span class="sub">Launch the car at a wall</span></button>
         <button class="btn row" id="circBtn"><span class="t">Circuit</span><span class="sub">Pick where you race</span></button>
       </div>
       <div id="menuFoot">
@@ -342,7 +314,6 @@
   </div>
 </div>
 
-<div id="replayBadge" class="hidden">Replay</div>
 <script type="module" src="./src/main.ts"></script>
 <div id="fps"></div>
 </body>

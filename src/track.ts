@@ -57,8 +57,6 @@ export interface Track {
   freeL: Float32Array; freeR: Float32Array;
   /** The pit straight around the start line, as track distances (pitFrom is negative: before the line). */
   pitFrom: number; pitTo: number; pitSide: number;
-  /** Where the crash test puts its wall: on the longest straight. */
-  crashD: number;
   /** Middle and size of the venue. */
   cx: number; cz: number; radius: number;
   inPit(i: number): boolean;
@@ -313,20 +311,6 @@ export function buildTrackData(id = 'marrowdale'): Track {
     barrierR[i] = Math.max(SIDE_MIN, Math.min(barrierR[i], capR[i] - 2));
   }
 
-  // ---- crash test spot: the longest straight, with room to run up and room after the wall
-  let crashD = 430 * 1;
-  if (real) {
-    let bestLen = 0, bestStart = 0, runStart = -1;
-    for (let s2 = 0; s2 < 2 * n; s2++) {
-      const i = s2 % n; const straight = Math.abs(curv[i]) < 1 / 1500;
-      if (straight && runStart < 0) runStart = s2;
-      if ((!straight || s2 === 2 * n - 1) && runStart >= 0) {
-        const len = (s2 - runStart) * 2; if (len > bestLen && len < length) { bestLen = len; bestStart = runStart; }
-        runStart = -1;
-      }
-    }
-    crashD = (bestStart * 2 + Math.max(150, Math.min(430, bestLen - 220))) % length;
-  }
 
   // ---- venue size
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
@@ -335,7 +319,7 @@ export function buildTrackData(id = 'marrowdale'): Track {
 
   const track: Track = {
     id, name, n, px, pz, tx, tz, dist, length, curv, kerbL, kerbR, gravelL, gravelR, trapL, trapR, barrierL, barrierR, freeL, freeR,
-    pitFrom, pitTo, pitSide, crashD, cx, cz, radius, inPit, style, meshes: [], shadowCasters: [],
+    pitFrom, pitTo, pitSide, cx, cz, radius, inPit, style, meshes: [], shadowCasters: [],
     query(x, z, hint) {
       let best = hint, bd = Infinity;
       const scan = (a: number, b: number) => {
