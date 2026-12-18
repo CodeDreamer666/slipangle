@@ -40,6 +40,12 @@ const fmt = (t: number) => { if (!isFinite(t)) return '--:--.---'; const m = Mat
 const settings: Settings = loadSettings();
 const canvas = $<HTMLCanvasElement>('c');
 const params = new URLSearchParams(location.search);
+// no 3D graphics (hardware acceleration off, a very old browser): say so on the loading screen instead of hanging
+if (!(() => { try { const t = document.createElement('canvas'); return !!(t.getContext('webgl2') || t.getContext('webgl')); } catch { return false; } })()) {
+  LD.draw(loadInfo(params.get('circuit') || settings.circuit));
+  LD.fail('This browser cannot show 3D graphics. Try Chrome or Edge with hardware acceleration turned on.');
+  throw new Error('WebGL is not available');
+}
 const engine = new Engine(canvas, true, { stencil: true, powerPreference: 'high-performance', preserveDrawingBuffer: params.has('shot') }, false);
 const det = detectQuality(engine._gl as WebGL2RenderingContext);
 const quality: Quality = params.get('q') ? det.q : settings.quality === 'auto' ? det.q : settings.quality;
@@ -859,7 +865,7 @@ class Game {
 
   // ---------------- race: you against 19 AI drivers
   /** Build the 19 AI cars the first time a race starts: one full car per team, the team-mate is an instance of it. */
-  buildAiCars() {
+  buildAiCars(onTeam?: () => void) {
     if (this.aiCars.length) return;
     const tex = { carbonAlb: this.car.mats.carbon.albedoTexture as Texture, carbonNrm: this.car.mats.carbon.bumpTexture as Texture };
     const team = new Map<number, CarVisual>();
@@ -873,6 +879,7 @@ class Game {
         addCarLods(this.scene, vis);
         for (const m of vis.allMeshes) m.receiveShadows = quality !== 'low';
         team.set(d.team, vis);
+        onTeam?.();
       } else vis = instanceCar(vis, 'ai' + i);
       if (quality !== 'low') for (const m of vis.allMeshes) this.env.addCaster(m);   // no AI shadows on Low
       vis.root.metadata = { carIdx: i };
@@ -898,12 +905,43 @@ class Game {
   parkAi() {
     if (this.race) { this.race = null; this.aiCars.forEach((c, k) => this.park(c.v, k + 1)); }
   }
+  /** The first race builds the 19 other cars and readies their graphics, which takes a few seconds. The loading
+   *  screen shows while that happens, then the race starts as it fades. */
+  private preparing = false;
   startRace(gp?: boolean) {
+    if (this.aiCars.length) { this.startRaceNow(gp); return; }
+    if (this.preparing) return;
+    this.preparing = true;
+    this.prepareGrid(gp).then(() => LD.done(() => { this.preparing = false; this.startRaceNow(gp); }))
+      .catch(err => { console.error(err); this.preparing = false; LD.fail('The race could not load: ' + (err?.message ?? err)); });
+  }
+  private async prepareGrid(gp?: boolean) {
+    const g = this.gp; const gpOn = (gp ?? this.gpRace) && !!g && !!g.pick && g.round < g.calendar.length;
+    LD.show({ ...loadInfo(this.T.id, this.T), kick: gpOn ? `Grand Prix, round ${g!.round + 1} of ${g!.calendar.length}` : 'Race, 3 laps' }, 'Getting the grid ready');
+    await paint();
+    // one team at a time, so the bar moves while the cars are built
+    const teams = new Set(DRIVERS.slice(1).map(d => d.team)).size;
+    let done = 0;
+    this.buildAiCars(() => { done++; LD.set(0.1 + 0.5 * done / teams, `Building the cars, ${done} of ${teams} teams`, true); });
+    // ready every car's graphics now (they are parked far away), so the start does not stall
+    LD.set(0.6, 'Getting the graphics ready', true);
+    await paint();
+    for (const c of this.aiCars) c.vis.root.setEnabled(true);
+    const parts = this.scene.meshes.filter(m => m.isEnabled() && m.subMeshes?.length);
+    const t0 = performance.now();
+    while (performance.now() - t0 < 12000) {
+      const ok = parts.filter(m => m.isReady(true)).length;
+      LD.set(0.6 + 0.38 * ok / Math.max(1, parts.length));
+      if (ok === parts.length && this.scene.isReady()) break;
+      await new Promise(r => setTimeout(r, 120));
+    }
+    this.aiCars.forEach((c, k) => this.park(c.v, k + 1));
+  }
+  startRaceNow(gp?: boolean) {
     if (gp !== undefined) this.gpRace = gp;
     const g = this.gp; const gpOn = this.gpRace && !!g && !!g.pick && g.round < g.calendar.length;
     if (!gpOn) this.gpRace = false;
     this.sound.start();
-    if (!this.aiCars.length) { this.flash('Getting the grid ready…', 1); }
     this.buildAiCars();
     if (!this.raceLine) this.raceLine = new RacingLine(this.T);
     mode = 'race'; paused = false; timeScale = 1; this.autoOn = false;

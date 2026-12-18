@@ -127,6 +127,13 @@
     },
     fail: function (msg) { el.classList.add('fail'); step.textContent = msg; },
   };
+  // ?ldtest=0.5 holds the screen at that point, for screenshots and design checks; the game does not take over
+  var demo = parseFloat(new URLSearchParams(location.search).get('ldtest'));
+  if (demo >= 0) {
+    target = disp = Math.min(1, demo); fromGame = true;
+    step.textContent = demo < 0.2 ? 'Loading textures and physics' : demo < 0.5 ? 'Building the circuit' : demo < 0.7 ? 'Preparing your car' : 'Getting the graphics ready';
+    var noop = function () {}; window.__ld.set = noop; window.__ld.fail = noop; window.__ld.done = noop; window.__ld.show = noop;
+  }
   start();
 })();
 </script>

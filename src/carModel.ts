@@ -165,15 +165,7 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   ], { around: 20, steps: 3, capStart: true, capEnd: true, ...zr });
   tub.material = black;
 
-  const helm = loft('helmet', scene, [
-    sec(0.03, 0.02, 0.02, 0.83, 2), sec(-0.02, 0.10, 0.11, 0.84, 2), sec(-0.12, 0.125, 0.135, 0.84, 2),
-    sec(-0.23, 0.115, 0.125, 0.83, 2), sec(-0.29, 0.02, 0.02, 0.82, 2),
-  ], { around: 16, steps: 3, ...zr });
-  helm.material = helmet;
-  const vis = loft('visor', scene, [
-    sec(0.0, 0.105, 0.04, 0.86, 2), sec(-0.06, 0.128, 0.045, 0.865, 2), sec(-0.10, 0.13, 0.04, 0.865, 2),
-  ], { around: 14, steps: 2, arcFrom: 0.15, arcTo: 0.85, ...zr });
-  vis.material = visor;
+  // no driver model: the seat is empty (the first-person view still shows the wheel and gloves, see cockpit.ts)
 
   // airbox + roll hoop + engine cover spine
   const airbox = loft('airbox', scene, [
@@ -365,7 +357,7 @@ export function buildCar(scene: Scene, tex: { carbonAlb: Texture; carbonNrm: Tex
   // no halo. The body is split into panels that can break off on their own; each keeps the car's origin, so a panel
   // goes back on the car at zero offset.
   const merge = (name: string, parts: Mesh[]) => { const m = Mesh.MergeMeshes(parts, true, true, undefined, false, true)!; m.name = name; return m; };
-  const body = merge('carBody', [mono, tub, helm, vis, lampMesh]);
+  const body = merge('carBody', [mono, tub, lampMesh]);
   const podR = merge('podR', podSides[0]);
   const podL = merge('podL', podSides[1]);
   const floorMesh = merge('floor', [floor, diffuser]);
